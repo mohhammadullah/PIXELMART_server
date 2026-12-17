@@ -1,23 +1,65 @@
 import "dotenv/config";
 import { z } from "zod";
 
-const envSchema = z.object({
-  NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
-  PORT: z.coerce.number().int().positive().max(65535).default(4000),
-  LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
-  CLIENT_ORIGINS: z
-    .string()
-    .min(1)
-    .default("http://localhost:3000")
-    .transform((value) =>
-      value
-        .split(",")
-        .map((origin) => origin.trim())
-        .filter(Boolean),
-    ),
-  RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
-  RATE_LIMIT_MAX: z.coerce.number().int().positive().default(100),
-});
+const envSchema = z
+  .object({
+    NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+    PORT: z.coerce.number().int().positive().max(65535).default(4000),
+    LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
+    CLIENT_ORIGINS: z
+      .string()
+      .min(1)
+      .default("http://localhost:3000")
+      .transform((value) =>
+        value
+          .split(",")
+          .map((origin) => origin.trim())
+          .filter(Boolean),
+      ),
+    RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
+    RATE_LIMIT_MAX: z.coerce.number().int().positive().default(100),
+
+    MONGODB_URI: z.string().min(1).default("mongodb://127.0.0.1:27017"),
+    MONGODB_DB: z.string().min(1).default("pixelmart"),
+    MONGO_TRANSACTIONS: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((value) => value === "true"),
+
+    BETTER_AUTH_URL: z.string().url().default("http://localhost:4000"),
+    BETTER_AUTH_SECRET: z.string().min(16).default("dev-only-change-me-better-auth-secret"),
+    JWT_SECRET: z.string().min(16).default("dev-only-change-me-jwt-signing-secret"),
+    JWT_ISSUER: z.string().min(1).default("pixelmart-api"),
+    JWT_AUDIENCE: z.string().min(1).default("pixelmart-client"),
+    JWT_TTL_SECONDS: z.coerce.number().int().positive().max(3600).default(900),
+
+    GOOGLE_CLIENT_ID: z.string().min(1).optional(),
+    GOOGLE_CLIENT_SECRET: z.string().min(1).optional(),
+  })
+  .superRefine((data, ctx) => {
+    if (data.NODE_ENV !== "production") return;
+    if (!process.env.BETTER_AUTH_SECRET) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["BETTER_AUTH_SECRET"],
+        message: "BETTER_AUTH_SECRET is required in production",
+      });
+    }
+    if (!process.env.JWT_SECRET) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["JWT_SECRET"],
+        message: "JWT_SECRET is required in production",
+      });
+    }
+    if (!process.env.MONGODB_URI || process.env.MONGODB_URI === "mongodb://127.0.0.1:27017") {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["MONGODB_URI"],
+        message: "A real MONGODB_URI is required in production",
+      });
+    }
+  });
 
 const parsed = envSchema.safeParse(process.env);
 

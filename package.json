@@ -12,14 +12,17 @@
     "start": "node dist/server.js",
     "lint": "eslint .",
     "type-check": "tsc --noEmit",
-    "test": "node --test"
+    "test": "node --import tsx --test tests/*.test.ts"
   },
   "dependencies": {
+    "better-auth": "^1.7.30",
     "cors": "^2.8.5",
     "dotenv": "^16.6.1",
     "express": "^5.1.0",
     "express-rate-limit": "^7.5.1",
     "helmet": "^8.1.0",
+    "jose": "^6.3.1",
+    "mongodb": "^7.10.1",
     "zod": "^3.25.76"
   },
   "devDependencies": {
@@ -29,8 +32,12 @@
     "@types/node": "^22.10.0",
     "eslint": "^9.17.0",
     "globals": "^15.14.0",
+    "mongodb-memory-server": "^12.0.0",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
     "typescript-eslint": "^8.18.0"
+  },
+  "allowScripts": {
+    "mongodb-memory-server@12.0.0": true
   }
 }

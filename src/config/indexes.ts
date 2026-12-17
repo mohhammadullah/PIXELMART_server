@@ -1,0 +1,30 @@
+import type { Db } from "mongodb";
+
+import { logger } from "./logger.js";
+
+/** Idempotent, additive index creation. Never drops collections or data. */
+export async function ensureIndexes(db: Db): Promise<void> {
+  await db.collection("user").createIndexes([
+    { key: { email: 1 }, name: "user_email_unique", unique: true },
+    { key: { role: 1 }, name: "user_role" },
+    { key: { status: 1 }, name: "user_status" },
+  ]);
+
+  await db.collection("session").createIndexes([
+    { key: { token: 1 }, name: "session_token_unique", unique: true },
+    { key: { userId: 1 }, name: "session_user" },
+    { key: { expiresAt: 1 }, name: "session_expiry_ttl", expireAfterSeconds: 0 },
+  ]);
+
+  await db.collection("account").createIndexes([
+    { key: { providerId: 1, accountId: 1 }, name: "account_provider_unique", unique: true },
+    { key: { userId: 1 }, name: "account_user" },
+  ]);
+
+  await db.collection("verification").createIndexes([
+    { key: { identifier: 1, value: 1 }, name: "verification_unique", unique: true },
+    { key: { expiresAt: 1 }, name: "verification_expiry_ttl", expireAfterSeconds: 0 },
+  ]);
+
+  logger.info("database indexes ensured");
+}

@@ -1,11 +1,16 @@
 import express, { type Express } from "express";
+import { toNodeHandler } from "better-auth/node";
 
+import { getAuth } from "./config/auth.js";
 import { logger } from "./config/logger.js";
+import { sessionToken } from "./controllers/auth.controller.js";
 import { errorHandler, notFoundHandler } from "./middleware/error-handler.js";
 import { requestContext } from "./middleware/request-context.js";
 import { requestLogger } from "./middleware/request-logger.js";
 import { apiRateLimit, corsPolicy, securityHeaders } from "./middleware/security.js";
 import { healthRouter } from "./routes/health.routes.js";
+import { protectedRouter } from "./routes/protected.routes.js";
+import { asyncHandler } from "./utils/async-handler.js";
 
 export function createApp(): Express {
   const app = express();
@@ -16,6 +21,11 @@ export function createApp(): Express {
   app.use(requestContext);
   app.use(securityHeaders);
   app.use(corsPolicy);
+
+  // Mounted before the Better Auth catch-all and before express.json().
+  app.get("/api/auth/session-token", asyncHandler(sessionToken));
+  app.all("/api/auth/*path", toNodeHandler(getAuth()));
+
   app.use(express.json({ limit: "1mb" }));
   app.use(apiRateLimit);
   app.use(requestLogger);
@@ -23,12 +33,13 @@ export function createApp(): Express {
   app.get("/", (_req, res) => {
     res.status(200).json({
       service: "pixelmart-api",
-      phase: 1,
+      phase: 2,
       documentation: "/health",
     });
   });
 
   app.use("/health", healthRouter);
+  app.use("/api", protectedRouter);
 
   app.use(notFoundHandler);
   app.use(errorHandler);
