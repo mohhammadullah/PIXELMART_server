@@ -1,0 +1,22 @@
+# dependencies
+/node_modules
+
+# build output
+/dist
+
+# misc
+.DS_Store
+*.pem
+*.tsbuildinfo
+
+# debug logs
+npm-debug.log*
+pnpm-debug.log*
+
+# local env files — secrets must never be committed
+.env
+.env.*
+!.env.example
+
+# test output
+/coverage
