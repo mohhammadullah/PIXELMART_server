@@ -8,6 +8,7 @@ import { errorHandler, notFoundHandler } from "./middleware/error-handler.js";
 import { requestContext } from "./middleware/request-context.js";
 import { requestLogger } from "./middleware/request-logger.js";
 import { apiRateLimit, corsPolicy, securityHeaders } from "./middleware/security.js";
+import { adminRouter } from "./routes/admin.routes.js";
 import { healthRouter } from "./routes/health.routes.js";
 import { protectedRouter } from "./routes/protected.routes.js";
 import { asyncHandler } from "./utils/async-handler.js";
@@ -40,6 +41,7 @@ export function createApp(): Express {
 
   app.use("/health", healthRouter);
   app.use("/api", protectedRouter);
+  app.use("/api/admin", adminRouter);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

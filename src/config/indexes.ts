@@ -8,6 +8,7 @@ export async function ensureIndexes(db: Db): Promise<void> {
     { key: { email: 1 }, name: "user_email_unique", unique: true },
     { key: { role: 1 }, name: "user_role" },
     { key: { status: 1 }, name: "user_status" },
+    { key: { role: 1, status: 1 }, name: "user_role_status" },
   ]);
 
   await db.collection("session").createIndexes([

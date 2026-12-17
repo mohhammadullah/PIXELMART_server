@@ -1,5 +1,9 @@
-import "dotenv/config";
 import { z } from "zod";
+
+// Only load dotenv in non-test environments (test provides its own env via process.env)
+if (process.env.NODE_ENV !== "test") {
+  await import("dotenv/config");
+}
 
 const envSchema = z
   .object({
