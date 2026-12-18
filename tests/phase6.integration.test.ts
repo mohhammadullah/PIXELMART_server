@@ -184,33 +184,145 @@ describe("Phase 6 Advanced Search, Filter & Pagination", () => {
     const searchRes = await call("/api/products?search=React");
     assert.equal(searchRes.status, 200);
     assert.equal(searchRes.json.total, 1);
-    assert.equal((searchRes.json.products as any[])[0].title, "Advanced React UI Kit");
+    assert.equal(searchRes.json.products[0].title, "Advanced React UI Kit");
 
     // 2. Category filter
     const catRes = await call(`/api/products?category=${icons.slug}`);
     assert.equal(catRes.status, 200);
     assert.equal(catRes.json.total, 2);
-    assert.ok((catRes.json.products as any[]).every(p => p.category.slug === "icons-illustrations"));
+    assert.ok(searchRes.json.products.every(p => p.category.slug === "icons-illustrations"));
 
     // 3. Price range filter
     const priceRes = await call("/api/products?minPrice=600&maxPrice=1200");
     assert.equal(priceRes.status, 200);
     console.log("Price filter response:", JSON.stringify(priceRes.json, null, 2));
-    console.log("DEBUG: All products in DB:", await call("/api/products").then(r => r.json.products.map((p: any) => ({ title: p.title, priceCents: p.priceCents }))));
+    console.log("DEBUG: All products in DB:", await call("/api/products").then(r => r.json.products.map((p: { title: string; priceCents: number }) => ({ title: p.title, priceCents: p.priceCents }))));
     assert.equal(priceRes.json.total, 1);
-    assert.equal((priceRes.json.products as any[])[0].title, "Simple Icon Set");
+    assert.equal(priceRes.json.products[0].title, "Simple Icon Set");
 
     // 4. Sorting (Price Asc)
     const sortAscRes = await call("/api/products?sort=price-asc");
     assert.equal(sortAscRes.status, 200);
-    const ascPrices = (sortAscRes.json.products as any[]).map(p => p.priceCents);
+    const ascPrices = sortAscRes.json.products.map((p: { priceCents: number }) => p.priceCents);
     assert.deepEqual(ascPrices, [500, 1000, 5000, 7500]);
 
     // 5. Pagination
     const pageRes = await call("/api/products?limit=2&page=2");
     assert.equal(pageRes.status, 200);
     assert.equal(pageRes.json.total, 4);
-    assert.equal((pageRes.json.products as any[]).length, 2);
+    assert.equal(pageRes.json.products.length, 2);
     assert.equal(pageRes.json.page, 2);
+  });
+});
+
+/* ── Wishlist integration tests ────────────────────────────────────────────────────────── */
+
+describe("Wishlist Integration", () => {
+  async function authHeader(token: string): Record<string, string> {
+    return { authorization: `Bearer ${token}` };
+  }
+
+  it("should add a product to the buyer's wishlist", async () => {
+    const buyerToken = await loginAsBuyer();
+    const product = await getFirstApprovedProduct();
+    const res = await call("/api/wishlist", {
+      method: "POST",
+      token: buyerToken,
+      body: { productId: product._id },
+    });
+    assert.equal(res.status, 200);
+    assert.ok(res.json.wishlistItem);
+    assert.equal(res.json.wishlistItem.productId, product._id);
+  });
+
+  it("should prevent adding the same product to wishlist twice", async () => {
+    const buyerToken = await loginAsBuyer();
+    const product = await getFirstApprovedProduct();
+    // First add
+    await call("/api/wishlist", {
+      method: "POST",
+      token: buyerToken,
+      body: { productId: product._id },
+    });
+    // Second add should fail (duplicate)
+    const res = await call("/api/wishlist", {
+      method: "POST",
+      token: buyerToken,
+      body: { productId: product._id },
+    });
+    assert.equal(res.status, 400);
+    assert.ok(res.json.error?.includes("already in wishlist") || res.json.error?.includes("duplicate"));
+  });
+
+  it("should remove a product from the buyer's wishlist", async () => {
+    const buyerToken = await loginAsBuyer();
+    const product = await getFirstApprovedProduct();
+    await call("/api/wishlist", {
+      method: "POST",
+      token: buyerToken,
+      body: { productId: product._id },
+    });
+    const res = await call(`/api/wishlist/${product._id}`, {
+      method: "DELETE",
+      token: buyerToken,
+    });
+    assert.equal(res.status, 200);
+    assert.ok(res.json.success);
+  });
+
+  it("should return the buyer's wishlist with pagination", async () => {
+    const buyerToken = await loginAsBuyer();
+    // Add a few products
+    const products = await getFirstThreeApprovedProducts();
+    for (const p of products) {
+      await call("/api/wishlist", {
+        method: "POST",
+        token: buyerToken,
+        body: { productId: p._id },
+      });
+    }
+    const res = await call("/api/wishlist", {
+      method: "GET",
+      token: buyerToken,
+    });
+    assert.equal(res.status, 200);
+    assert.ok(res.json.items.length > 0);
+    assert.ok(res.json.total > 0);
+  });
+
+  it("should prevent non-buyer from accessing wishlist", async () => {
+    const sellerToken = await loginAsSeller();
+    const res = await call("/api/wishlist", {
+      method: "GET",
+      token: sellerToken,
+    });
+    assert.equal(res.status, 403);
+  });
+
+  it("should return 404 for non-existent product in wishlist", async () => {
+    const buyerToken = await loginAsBuyer();
+    const fakeId = new ObjectId().toString();
+    const res = await call(`/api/wishlist/${fakeId}`, {
+      method: "DELETE",
+      token: buyerToken,
+    });
+    assert.equal(res.status, 404);
+  });
+
+  it("should check if a product is in the buyer's wishlist", async () => {
+    const buyerToken = await loginAsBuyer();
+    const product = await getFirstApprovedProduct();
+    // Add product first
+    await call("/api/wishlist", {
+      method: "POST",
+      token: buyerToken,
+      body: { productId: product._id },
+    });
+    const res = await call("/api/wishlist/check/:productId".replace(":productId", product._id), {
+      method: "GET",
+      token: buyerToken,
+    });
+    assert.equal(res.status, 200);
+    assert.ok(res.json.inWishlist);
   });
 });

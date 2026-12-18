@@ -10,6 +10,7 @@ import { requestLogger } from "./middleware/request-logger.js";
 import { apiRateLimit, corsPolicy, securityHeaders } from "./middleware/security.js";
 import { adminRouter } from "./routes/admin.routes.js";
 import { adminProductsRouter } from "./routes/admin-products.routes.js";
+import { buyerRouter } from "./routes/buyer.routes.js";
 import { healthRouter } from "./routes/health.routes.js";
 import { protectedRouter } from "./routes/protected.routes.js";
 import { publicCatalogRouter } from "./routes/public-catalog.routes.js";
@@ -47,6 +48,7 @@ export function createApp(): Express {
   app.use("/api", publicCatalogRouter);
   app.use("/api", protectedRouter);
   app.use("/api", sellerApplicationsRouter);
+  app.use("/api", buyerRouter);
   app.use("/api/seller", sellerProductsRouter);
   app.use("/api/admin", adminRouter);
   app.use("/api/admin", adminSellerApplicationsRouter);

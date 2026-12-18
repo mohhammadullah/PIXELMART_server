@@ -63,5 +63,14 @@ export async function ensureIndexes(db: Db): Promise<void> {
     },
   ]);
 
+  // Wishlist indexes
+  await db.collection("wishlist").createIndexes([
+    { key: { userId: 1, createdAt: -1 }, name: "wishlist_user_created" },
+    // Prevent duplicate product entries per user
+    { key: { userId: 1, productId: 1 }, name: "wishlist_user_product_unique", unique: true },
+    // For checking product existence in wishlist
+    { key: { productId: 1 }, name: "wishlist_product" },
+  ]);
+
   logger.info("database indexes ensured");
 }
