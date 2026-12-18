@@ -328,6 +328,8 @@ describe("Phase 4 Seller Application & Seller Workspace", () => {
     assert.ok(res.json?.applications.length >= 1);
     assert.equal(res.json.applications[0].businessName, "List Business 1");
     assert.equal(res.json.applications[0].status, "pending");
+    assert.equal(res.json.applications[0].applicantEmail, "listbuyer@example.test");
+    assert.ok(res.json.applications[0].applicantName);
   });
 
   it("filters seller applications by status", async () => {
@@ -402,6 +404,7 @@ describe("Phase 4 Seller Application & Seller Workspace", () => {
     assert.equal(res.status, 200);
     assert.equal(res.json?.application.id, appId);
     assert.equal(res.json?.application.businessName, "Get Biz");
+    assert.equal(res.json?.application.applicantEmail, "getbuyer@example.test");
   });
 
   it("returns 404 for a nonexistent seller application", async () => {

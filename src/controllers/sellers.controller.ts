@@ -231,6 +231,22 @@ export async function updateMySellerApplication(
   });
 }
 
+/** Map applicant user ids to their name/email for admin-facing views. */
+async function loadApplicants(
+  db: ReturnType<typeof getDb>,
+  userIds: string[],
+): Promise<Map<string, { name: string; email: string }>> {
+  const unique = [...new Set(userIds)];
+  if (unique.length === 0) return new Map();
+  const users = await db
+    .collection<UserDoc>("user")
+    .find({ _id: { $in: unique.map(idFilter) } })
+    .toArray();
+  return new Map(
+    users.map((user) => [idString(user._id), { name: user.name, email: user.email }]),
+  );
+}
+
 /** GET /api/admin/seller-applications — admin list with pagination, filters, search. */
 export async function listSellerApplications(
   req: Request,
@@ -261,19 +277,29 @@ export async function listSellerApplications(
     db.collection<SellerApplicationDoc>("seller_applications").countDocuments(filter),
   ]);
 
+  const applicants = await loadApplicants(
+    db,
+    applications.map((doc) => idString(doc.userId)),
+  );
+
   res.status(200).json({
-    applications: applications.map((doc) => ({
-      id: idString(doc._id),
-      userId: idString(doc.userId),
-      businessName: doc.businessName,
-      businessDescription: doc.businessDescription,
-      status: doc.status,
-      decidedAt: doc.decidedAt,
-      decidedBy: doc.decidedBy,
-      reason: doc.reason,
-      createdAt: doc.createdAt,
-      updatedAt: doc.updatedAt,
-    })),
+    applications: applications.map((doc) => {
+      const applicant = applicants.get(idString(doc.userId));
+      return {
+        id: idString(doc._id),
+        userId: idString(doc.userId),
+        applicantName: applicant?.name ?? null,
+        applicantEmail: applicant?.email ?? null,
+        businessName: doc.businessName,
+        businessDescription: doc.businessDescription,
+        status: doc.status,
+        decidedAt: doc.decidedAt,
+        decidedBy: doc.decidedBy,
+        reason: doc.reason,
+        createdAt: doc.createdAt,
+        updatedAt: doc.updatedAt,
+      };
+    }),
     total,
     page: p,
     limit: l,
@@ -295,10 +321,15 @@ export async function getSellerApplication(
     throw new AppError(404, "APPLICATION_NOT_FOUND", "Seller application not found");
   }
 
+  const applicants = await loadApplicants(db, [idString(doc.userId)]);
+  const applicant = applicants.get(idString(doc.userId));
+
   res.status(200).json({
     application: {
       id: idString(doc._id),
       userId: idString(doc.userId),
+      applicantName: applicant?.name ?? null,
+      applicantEmail: applicant?.email ?? null,
       businessName: doc.businessName,
       businessDescription: doc.businessDescription,
       status: doc.status,
