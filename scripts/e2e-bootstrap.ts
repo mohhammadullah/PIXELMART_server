@@ -18,13 +18,33 @@ process.env.MONGODB_URI = uri;
 // Now import env-dependent modules (env.ts parses process.env at import time)
 const { connectDb, closeDb, getDb } = await import("../src/config/db.js");
 const { ensureIndexes } = await import("../src/config/indexes.js");
-const { initAuth } = await import("../src/config/auth.js");
+const { initAuth, getAuth } = await import("../src/config/auth.js");
 const { createApp } = await import("../src/app.js");
 
 // Connect to DB, ensure indexes, init auth, then create app
 await connectDb();
 await ensureIndexes(getDb());
 initAuth();
+
+// Seed a test-only admin. Browser e2e cannot elevate a role through the UI,
+// so the admin journey (application review queue) needs a seeded account.
+// Credentials come from env; the defaults are for local e2e runs only — this
+// script is never used outside tests.
+const adminEmail = process.env.E2E_ADMIN_EMAIL ?? "admin@pixelmart.test";
+const adminPassword = process.env.E2E_ADMIN_PASSWORD ?? "AdminPass123!";
+const users = getDb().collection("user");
+const existingAdmin = await users.findOne({ email: adminEmail });
+if (!existingAdmin) {
+  await getAuth().api.signUpEmail({
+    body: { name: "Test Admin", email: adminEmail, password: adminPassword },
+  });
+  // The Better Auth user-create hook pins role to "buyer"; promote afterwards.
+  await users.updateOne(
+    { email: adminEmail },
+    { $set: { role: "admin", status: "active" } },
+  );
+  console.log(`Seeded test admin: ${adminEmail}`);
+}
 
 const app = createApp();
 const server = await new Promise<import("node:http").Server>((resolve) => {
