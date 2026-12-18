@@ -12,9 +12,13 @@ export function validate(schema: ZodTypeAny, source: Source = "body") {
       return;
     }
     // Express 5 exposes req.query and req.params as getter-only properties,
-    // so only overwrite req.body. Query/params validation still runs.
+    // so store validated data on req.validatedQuery/req.validatedParams for query/params.
     if (source === "body") {
       req.body = result.data;
+    } else if (source === "query") {
+      req.validatedQuery = result.data;
+    } else if (source === "params") {
+      req.validatedParams = result.data;
     }
     next();
   };

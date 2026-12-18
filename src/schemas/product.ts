@@ -75,6 +75,10 @@ export const productModerationSchema = z
 
 export const publicProductListQuerySchema = z.object({
   category: z.string().trim().min(1).max(80).optional(),
+  search: z.string().trim().min(1).max(100).optional(),
+  minPrice: z.coerce.number().int().nonnegative().optional(),
+  maxPrice: z.coerce.number().int().nonnegative().optional(),
+  sort: z.enum(["newest", "price-asc", "price-desc"]).default("newest"),
   page: z.coerce.number().int().positive().default(1),
   limit: z.coerce.number().int().positive().max(48).default(12),
 });

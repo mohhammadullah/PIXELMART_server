@@ -6,6 +6,8 @@ declare global {
       requestId: string;
       user?: AuthUser;
       sessionId?: string;
+      validatedQuery?: Record<string, unknown>;
+      validatedParams?: Record<string, unknown>;
     }
   }
 }

@@ -284,11 +284,19 @@ export async function getCategoryBySlug(req: Request, res: Response): Promise<vo
 /** GET /api/products — public list of approved products only. */
 export async function listPublicProducts(req: Request, res: Response): Promise<void> {
   const db = getDb();
-  const { category, page, limit } = req.query as unknown as {
-    category?: string;
-    page: number;
-    limit: number;
-  };
+  const vq = req.validatedQuery as
+    | {
+        category?: string;
+        search?: string;
+        minPrice?: number;
+        maxPrice?: number;
+        sort?: "newest" | "price-asc" | "price-desc";
+        page: number;
+        limit: number;
+      }
+    | undefined;
+
+  const { category, search, minPrice, maxPrice, sort, page, limit } = vq ?? {};
 
   const p = Math.max(1, Number(page ?? 1));
   const l = Math.min(48, Math.max(1, Number(limit ?? 12)));
@@ -314,11 +322,27 @@ export async function listPublicProducts(req: Request, res: Response): Promise<v
     };
   }
 
+  if (search) {
+    filter.$text = { $search: search };
+  }
+
+  if (minPrice !== undefined || maxPrice !== undefined) {
+    filter.priceCents = {};
+    if (minPrice !== undefined) (filter.priceCents as any).$gte = minPrice;
+    if (maxPrice !== undefined) (filter.priceCents as any).$lte = maxPrice;
+  }
+
+  const sortOrder: Record<string, 1 | -1> = {};
+  if (sort === "price-asc") sortOrder.priceCents = 1;
+  else if (sort === "price-desc") sortOrder.priceCents = -1;
+  else sortOrder.publishedAt = -1;
+  sortOrder.createdAt = -1;
+
   const [docs, total] = await Promise.all([
     db
       .collection<ProductDoc>("products")
       .find(filter)
-      .sort({ publishedAt: -1, createdAt: -1 })
+      .sort(sortOrder)
       .skip(skip)
       .limit(l)
       .toArray(),
