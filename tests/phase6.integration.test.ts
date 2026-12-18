@@ -218,10 +218,6 @@ describe("Phase 6 Advanced Search, Filter & Pagination", () => {
 /* ── Wishlist integration tests ────────────────────────────────────────────────────────── */
 
 describe("Wishlist Integration", () => {
-  async function authHeader(token: string): Record<string, string> {
-    return { authorization: `Bearer ${token}` };
-  }
-
   it("should add a product to the buyer's wishlist", async () => {
     const buyerToken = await loginAsBuyer();
     const product = await getFirstApprovedProduct();
