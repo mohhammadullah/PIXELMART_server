@@ -586,4 +586,278 @@ describe("Phase 4 Seller Application & Seller Workspace", () => {
     assert.equal(res.status, 401);
     assert.equal(res.json?.code, "UNAUTHORIZED");
   });
+
+  it("prevents an admin from applying to become a seller", async () => {
+    const adminAcc = await registerAndGetToken("adminapply@example.test");
+    await setRole("adminapply@example.test", "admin");
+    const adminToken = adminAcc.token;
+
+    const res = await call(
+      "/api/seller-applications",
+      {
+        method: "POST",
+        token: adminToken,
+        body: {
+          businessName: "Admin Biz",
+          businessDescription: "An administrator should never be an applicant.",
+        },
+      },
+    );
+    assert.equal(res.status, 403);
+    assert.equal(res.json?.code, "ADMIN_CANNOT_APPLY");
+
+    const stored = await db
+      .collection("seller_applications")
+      .findOne({ userId: idFilter(adminAcc.user!.id) });
+    assert.equal(stored, null);
+  });
+
+  it("prevents an admin from deciding their own application (self-approval)", async () => {
+    const acc = await registerAndGetToken("selfapprove@example.test");
+    const token = acc.token;
+
+    await call(
+      "/api/seller-applications",
+      {
+        method: "POST",
+        token,
+        body: {
+          businessName: "Self Approve Biz",
+          businessDescription: "Applied before being promoted to admin.",
+        },
+      },
+    );
+    // The applicant is promoted to admin after applying (e.g. via user management).
+    await setRole("selfapprove@example.test", "admin");
+
+    const appRes = await call("/api/seller-applications/me", { token });
+    const appId = appRes.json?.application.id;
+
+    const decisionRes = await call(
+      `/api/admin/seller-applications/${appId}/decision`,
+      {
+        method: "PATCH",
+        token,
+        body: { decision: "approve", reason: "Approving myself" },
+      },
+    );
+    assert.equal(decisionRes.status, 403);
+    assert.equal(decisionRes.json?.code, "SELF_APPROVAL_FORBIDDEN");
+
+    const storedApp = await db.collection("seller_applications").findOne({ _id: idFilter(appId) });
+    assert.ok(storedApp);
+    assert.equal(storedApp.status, "pending");
+    assert.equal(storedApp.decidedBy, null);
+
+    const storedUser = await db.collection("user").findOne({ email: "selfapprove@example.test" });
+    assert.ok(storedUser);
+    assert.equal(storedUser.role, "admin");
+  });
+
+  it("never demotes an admin when their application is approved", async () => {
+    const approverAcc = await registerAndGetToken("adminkeep@example.test");
+    await setRole("adminkeep@example.test", "admin");
+    const approverToken = approverAcc.token;
+
+    const acc = await registerAndGetToken("promotedadmin@example.test");
+    await call(
+      "/api/seller-applications",
+      {
+        method: "POST",
+        token: acc.token,
+        body: {
+          businessName: "Promoted Admin Biz",
+          businessDescription: "Applied as a buyer, then promoted to admin.",
+        },
+      },
+    );
+    await setRole("promotedadmin@example.test", "admin");
+
+    const appRes = await call("/api/seller-applications/me", { token: acc.token });
+    const appId = appRes.json?.application.id;
+
+    const decisionRes = await call(
+      `/api/admin/seller-applications/${appId}/decision`,
+      {
+        method: "PATCH",
+        token: approverToken,
+        body: { decision: "approve", reason: "Approved by another admin" },
+      },
+    );
+    assert.equal(decisionRes.status, 200);
+
+    const storedApp = await db.collection("seller_applications").findOne({ _id: idFilter(appId) });
+    assert.ok(storedApp);
+    assert.equal(storedApp.status, "approved");
+
+    const storedUser = await db.collection("user").findOne({ email: "promotedadmin@example.test" });
+    assert.ok(storedUser);
+    assert.equal(storedUser.role, "admin");
+  });
+
+  it("allows only one winner when approve and race a reject concurrently", async () => {
+    const adminAcc = await registerAndGetToken("adminrace@example.test");
+    await setRole("adminrace@example.test", "admin");
+    const adminToken = adminAcc.token;
+
+    const buyerAcc = await registerAndGetToken("racebuyer@example.test");
+    await call(
+      "/api/seller-applications",
+      {
+        method: "POST",
+        token: buyerAcc.token,
+        body: {
+          businessName: "Race Biz",
+          businessDescription: "Decided under concurrent requests.",
+        },
+      },
+    );
+    const appRes = await call("/api/seller-applications/me", { token: buyerAcc.token });
+    const appId = appRes.json?.application.id;
+
+    const [approveRes, rejectRes] = await Promise.all([
+      call(`/api/admin/seller-applications/${appId}/decision`, {
+        method: "PATCH",
+        token: adminToken,
+        body: { decision: "approve", reason: "Race approve" },
+      }),
+      call(`/api/admin/seller-applications/${appId}/decision`, {
+        method: "PATCH",
+        token: adminToken,
+        body: { decision: "reject", reason: "Race reject" },
+      }),
+    ]);
+
+    // Exactly one decision wins; the loser observes the already-decided contract.
+    assert.deepEqual([approveRes.status, rejectRes.status].sort((a, b) => a - b), [200, 400]);
+    const loser = approveRes.status === 400 ? approveRes : rejectRes;
+    assert.equal(loser.json?.code, "APPLICATION_ALREADY_DECIDED");
+
+    const storedApp = await db.collection("seller_applications").findOne({ _id: idFilter(appId) });
+    assert.ok(storedApp);
+    assert.ok(storedApp.status === "approved" || storedApp.status === "rejected");
+    assert.equal(storedApp.decidedBy, adminAcc.user?.id);
+
+    const storedUser = await db.collection("user").findOne({ email: "racebuyer@example.test" });
+    assert.ok(storedUser);
+    if (storedApp.status === "approved") {
+      assert.equal(storedUser.role, "seller");
+    } else {
+      assert.equal(storedUser.role, "buyer");
+    }
+  });
+
+  it("allows only one of two concurrent duplicate applications", async () => {
+    const acc = await registerAndGetToken("concurrentapply@example.test");
+    const body = {
+      businessName: "Concurrent Biz",
+      businessDescription: "Two simultaneous submissions from one applicant.",
+    };
+
+    const [first, second] = await Promise.all([
+      call("/api/seller-applications", { method: "POST", token: acc.token, body }),
+      call("/api/seller-applications", { method: "POST", token: acc.token, body }),
+    ]);
+
+    assert.deepEqual([first.status, second.status].sort((a, b) => a - b), [201, 409]);
+    const loser = first.status === 409 ? first : second;
+    assert.equal(loser.json?.code, "APPLICATION_PENDING");
+
+    const count = await db
+      .collection("seller_applications")
+      .countDocuments({ userId: idFilter(acc.user!.id) });
+    assert.equal(count, 1);
+  });
+
+  it("blocks a blocked account from all seller application endpoints", async () => {
+    const acc = await registerAndGetToken("blockedapply@example.test");
+    await call(
+      "/api/seller-applications",
+      {
+        method: "POST",
+        token: acc.token,
+        body: {
+          businessName: "Blocked Biz",
+          businessDescription: "Applied before the account was blocked.",
+        },
+      },
+    );
+
+    await setRole("blockedapply@example.test", "buyer", "blocked");
+
+    const createRes = await call(
+      "/api/seller-applications",
+      {
+        method: "POST",
+        token: acc.token,
+        body: { businessName: "Blocked Again", businessDescription: "Should never be stored." },
+      },
+    );
+    assert.equal(createRes.status, 403);
+    assert.equal(createRes.json?.code, "ACCOUNT_BLOCKED");
+
+    const readRes = await call("/api/seller-applications/me", { token: acc.token });
+    assert.equal(readRes.status, 403);
+    assert.equal(readRes.json?.code, "ACCOUNT_BLOCKED");
+
+    const updateRes = await call(
+      "/api/seller-applications/me",
+      {
+        method: "PATCH",
+        token: acc.token,
+        body: { businessName: "Blocked Edit" },
+      },
+    );
+    assert.equal(updateRes.status, 403);
+    assert.equal(updateRes.json?.code, "ACCOUNT_BLOCKED");
+  });
+
+  it("allows re-applying after a rejected application", async () => {
+    const adminAcc = await registerAndGetToken("adminreapply@example.test");
+    await setRole("adminreapply@example.test", "admin");
+
+    const buyerAcc = await registerAndGetToken("reapplybuyer@example.test");
+    await call(
+      "/api/seller-applications",
+      {
+        method: "POST",
+        token: buyerAcc.token,
+        body: { businessName: "First Try", businessDescription: "This one gets rejected." },
+      },
+    );
+    const firstRes = await call("/api/seller-applications/me", { token: buyerAcc.token });
+    const firstId = firstRes.json?.application.id;
+
+    const rejectRes = await call(
+      `/api/admin/seller-applications/${firstId}/decision`,
+      {
+        method: "PATCH",
+        token: adminAcc.token,
+        body: { decision: "reject", reason: "Needs more detail" },
+      },
+    );
+    assert.equal(rejectRes.status, 200);
+
+    const reapplyRes = await call(
+      "/api/seller-applications",
+      {
+        method: "POST",
+        token: buyerAcc.token,
+        body: { businessName: "Second Try", businessDescription: "Re-applied after rejection." },
+      },
+    );
+    assert.equal(reapplyRes.status, 201);
+    assert.equal(reapplyRes.json?.application.status, "pending");
+
+    // The status view now shows the new pending application; the rejected one
+    // remains stored as history in the database.
+    const meRes = await call("/api/seller-applications/me", { token: buyerAcc.token });
+    assert.equal(meRes.json?.application.status, "pending");
+    assert.equal(meRes.json?.application.businessName, "Second Try");
+
+    const count = await db
+      .collection("seller_applications")
+      .countDocuments({ userId: idFilter(buyerAcc.user!.id) });
+    assert.equal(count, 2);
+  });
 });

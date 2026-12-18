@@ -66,6 +66,11 @@ export async function createSellerApplication(
   if (actorUser.role === "seller") {
     throw new AppError(400, "ALREADY_SELLER", "You are already a seller");
   }
+  // Admins review applications; they must never become applicants themselves,
+  // otherwise an admin could hold an application and self-approve it.
+  if (actorUser.role === "admin") {
+    throw new AppError(403, "ADMIN_CANNOT_APPLY", "Administrator accounts cannot apply to become sellers");
+  }
   if (actorUser.status === "blocked") {
     throw new AppError(403, "ACCOUNT_BLOCKED", "Account is blocked");
   }
@@ -88,19 +93,29 @@ export async function createSellerApplication(
   }
 
   const now = new Date();
-  const result = await db
-    .collection<SellerApplicationDoc>("seller_applications")
-    .insertOne({
-      userId: idFilter(userId),
-      businessName: body.businessName,
-      businessDescription: body.businessDescription,
-      status: "pending",
-      decidedAt: null,
-      decidedBy: null,
-      reason: null,
-      createdAt: now,
-      updatedAt: now,
-    });
+  let result;
+  try {
+    result = await db
+      .collection<SellerApplicationDoc>("seller_applications")
+      .insertOne({
+        userId: idFilter(userId),
+        businessName: body.businessName,
+        businessDescription: body.businessDescription,
+        status: "pending",
+        decidedAt: null,
+        decidedBy: null,
+        reason: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+  } catch (error) {
+    // The unique partial index (one pending application per applicant) closes the
+    // findOne-then-insert race: a concurrent duplicate insert fails atomically.
+    if ((error as { code?: number }).code === 11000) {
+      throw new AppError(409, "APPLICATION_PENDING", "You already have a pending seller application");
+    }
+    throw error;
+  }
 
   const doc: SellerApplicationDoc = {
     _id: result.insertedId,
@@ -198,10 +213,11 @@ export async function updateMySellerApplication(
 
   const doWork = async (_session: ClientSession | null): Promise<void> => {
     const so = _session ? { session: _session } : {};
-    await db
+    const result = await db
       .collection<SellerApplicationDoc>("seller_applications")
       .updateOne(
-        { _id: idFilter(idString(doc._id)) },
+        // Guard on status so a decision landing mid-flight cannot be overwritten.
+        { _id: idFilter(idString(doc._id)), status: "pending" },
         {
           $set: {
             ...(body.businessName !== undefined && { businessName: body.businessName }),
@@ -211,6 +227,9 @@ export async function updateMySellerApplication(
         },
         so,
       );
+    if (result.matchedCount === 0) {
+      throw new AppError(404, "APPLICATION_NOT_FOUND", "No pending seller application found");
+    }
   };
 
   await transactional(client, doWork);
@@ -361,6 +380,10 @@ export async function decideSellerApplication(
     if (!doc) {
       throw new AppError(404, "APPLICATION_NOT_FOUND", "Seller application not found");
     }
+    // Roadmap Phase 8 security: an applicant can never decide their own application.
+    if (idString(doc.userId) === actorId) {
+      throw new AppError(403, "SELF_APPROVAL_FORBIDDEN", "You cannot decide your own seller application");
+    }
     if (doc.status !== "pending") {
       throw new AppError(400, "APPLICATION_ALREADY_DECIDED", "This application has already been decided");
     }
@@ -373,46 +396,42 @@ export async function decideSellerApplication(
     }
 
     const now = new Date();
-    if (body.decision === "approve") {
-      await db
-        .collection<SellerApplicationDoc>("seller_applications")
-        .updateOne(
-          { _id: idFilter(id) },
-          {
-            $set: {
-              status: "approved",
-              decidedAt: now,
-              decidedBy: actorId ?? null,
-              reason: body.reason ?? null,
-              updatedAt: now,
-            },
+    const nextStatus: ApplicationStatus = body.decision === "approve" ? "approved" : "rejected";
+
+    // Atomic decision: only a still-pending application can transition, so under
+    // concurrent approve/reject exactly one request wins and the loser observes
+    // APPLICATION_ALREADY_DECIDED instead of overwriting the first decision.
+    const decisionResult = await db
+      .collection<SellerApplicationDoc>("seller_applications")
+      .updateOne(
+        { _id: idFilter(id), status: "pending" },
+        {
+          $set: {
+            status: nextStatus,
+            decidedAt: now,
+            decidedBy: actorId ?? null,
+            reason: body.reason ?? null,
+            updatedAt: now,
           },
-          so,
-        );
+        },
+        so,
+      );
+    if (decisionResult.matchedCount === 0) {
+      throw new AppError(400, "APPLICATION_ALREADY_DECIDED", "This application has already been decided");
+    }
+
+    if (body.decision === "approve") {
+      // Promote exactly once: only an applicant who is still a buyer flips to
+      // seller. Existing sellers stay idempotent and an admin is never demoted.
       await db
         .collection<UserDoc>("user")
         .updateOne(
-          { _id: idFilter(idString(doc.userId)) },
+          { _id: idFilter(idString(doc.userId)), role: "buyer" },
           { $set: { role: "seller", updatedAt: now } },
           so,
         );
-    } else {
-      await db
-        .collection<SellerApplicationDoc>("seller_applications")
-        .updateOne(
-          { _id: idFilter(id) },
-          {
-            $set: {
-              status: "rejected",
-              decidedAt: now,
-              decidedBy: actorId ?? null,
-              reason: body.reason ?? null,
-              updatedAt: now,
-            },
-          },
-          so,
-        );
     }
+    // Rejection never touches the user document: the buyer role is preserved.
   };
 
   await transactional(client, doWork);

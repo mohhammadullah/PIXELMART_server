@@ -31,6 +31,14 @@ export async function ensureIndexes(db: Db): Promise<void> {
     { key: { userId: 1 }, name: "seller_application_user" },
     { key: { status: 1 }, name: "seller_application_status" },
     { key: { userId: 1, status: 1 }, name: "seller_application_user_status" },
+    // At most one open (pending) application per applicant — enforces the
+    // "only one pending application" rule atomically at the database layer.
+    {
+      key: { userId: 1 },
+      name: "seller_application_one_pending_unique",
+      unique: true,
+      partialFilterExpression: { status: "pending" },
+    },
   ]);
 
   logger.info("database indexes ensured");
