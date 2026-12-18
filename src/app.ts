@@ -11,6 +11,7 @@ import { apiRateLimit, corsPolicy, securityHeaders } from "./middleware/security
 import { adminRouter } from "./routes/admin.routes.js";
 import { healthRouter } from "./routes/health.routes.js";
 import { protectedRouter } from "./routes/protected.routes.js";
+import { sellerApplicationsRouter, adminSellerApplicationsRouter } from "./routes/seller-applications.routes.js";
 import { asyncHandler } from "./utils/async-handler.js";
 
 export function createApp(): Express {
@@ -41,7 +42,9 @@ export function createApp(): Express {
 
   app.use("/health", healthRouter);
   app.use("/api", protectedRouter);
+  app.use("/api", sellerApplicationsRouter);
   app.use("/api/admin", adminRouter);
+  app.use("/api/admin", adminSellerApplicationsRouter);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

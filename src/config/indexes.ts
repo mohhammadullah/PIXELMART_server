@@ -27,5 +27,11 @@ export async function ensureIndexes(db: Db): Promise<void> {
     { key: { expiresAt: 1 }, name: "verification_expiry_ttl", expireAfterSeconds: 0 },
   ]);
 
+  await db.collection("seller_applications").createIndexes([
+    { key: { userId: 1 }, name: "seller_application_user" },
+    { key: { status: 1 }, name: "seller_application_status" },
+    { key: { userId: 1, status: 1 }, name: "seller_application_user_status" },
+  ]);
+
   logger.info("database indexes ensured");
 }
