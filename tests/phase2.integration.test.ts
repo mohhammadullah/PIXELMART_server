@@ -101,9 +101,18 @@ declare global {
 }
 
 describe("Phase 2 database foundation", () => {
-  it("creates only the four Better Auth collections and the planned indexes", async () => {
+  it("creates only the expected collections and the planned indexes", async () => {
     const collections = (await db.listCollections().toArray()).map((c: { name: string }) => c.name).sort();
-    assert.deepEqual(collections, ["account", "seller_applications", "session", "user", "verification"]);
+    assert.deepEqual(collections, [
+      "account",
+      "categories",
+      "files",
+      "products",
+      "seller_applications",
+      "session",
+      "user",
+      "verification",
+    ]);
 
     const userIndexes = await db.collection("user").indexes();
     assert.ok(userIndexes.some((index: { name: string }) => index.name === "user_email_unique"));

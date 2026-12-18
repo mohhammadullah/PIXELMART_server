@@ -39,9 +39,44 @@ const envSchema = z
 
     GOOGLE_CLIENT_ID: z.string().min(1).optional(),
     GOOGLE_CLIENT_SECRET: z.string().min(1).optional(),
+
+    // File storage. "local" writes to disk and is for development/tests only —
+    // cloud hosts (e.g. Render) have ephemeral local filesystems. Production
+    // must use a durable object-storage provider.
+    STORAGE_PROVIDER: z.enum(["local", "s3"]).default("local"),
+    STORAGE_LOCAL_DIR: z.string().min(1).default("var/uploads"),
+    STORAGE_SIGN_TTL_SECONDS: z.coerce.number().int().positive().max(3600).default(300),
+    // Reserved for the durable S3/R2-compatible provider (not implemented in
+    // this build). Required whenever STORAGE_PROVIDER=s3.
+    STORAGE_S3_BUCKET: z.string().min(1).optional(),
+    STORAGE_S3_REGION: z.string().min(1).optional(),
+    STORAGE_S3_ENDPOINT: z.string().url().optional(),
+    AWS_ACCESS_KEY_ID: z.string().min(1).optional(),
+    AWS_SECRET_ACCESS_KEY: z.string().min(1).optional(),
   })
   .superRefine((data, ctx) => {
+    if (data.STORAGE_PROVIDER === "s3") {
+      for (const key of ["STORAGE_S3_BUCKET", "STORAGE_S3_REGION", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"] as const) {
+        if (!data[key]) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: [key],
+            message: `${key} is required when STORAGE_PROVIDER=s3`,
+          });
+        }
+      }
+    }
     if (data.NODE_ENV !== "production") return;
+    // Fail fast instead of silently writing uploads to ephemeral disk in
+    // production: local storage is development/test only.
+    if (data.STORAGE_PROVIDER !== "s3") {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["STORAGE_PROVIDER"],
+        message:
+          "STORAGE_PROVIDER must be 's3' (durable private object storage) in production; local disk is ephemeral on cloud hosts",
+      });
+    }
     if (!process.env.BETTER_AUTH_SECRET) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,

@@ -2,6 +2,7 @@ import { createServer } from "node:http";
 
 import { createApp } from "./app.js";
 import { initAuth } from "./config/auth.js";
+import { ensureDefaultCategories } from "./config/categories.js";
 import { closeDb, connectDb } from "./config/db.js";
 import { env } from "./config/env.js";
 import { ensureIndexes } from "./config/indexes.js";
@@ -12,6 +13,7 @@ let shuttingDown = false;
 async function main(): Promise<void> {
   const db = await connectDb();
   await ensureIndexes(db);
+  await ensureDefaultCategories(db);
   initAuth();
 
   const app = createApp();

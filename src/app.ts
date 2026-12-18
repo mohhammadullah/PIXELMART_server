@@ -9,9 +9,12 @@ import { requestContext } from "./middleware/request-context.js";
 import { requestLogger } from "./middleware/request-logger.js";
 import { apiRateLimit, corsPolicy, securityHeaders } from "./middleware/security.js";
 import { adminRouter } from "./routes/admin.routes.js";
+import { adminProductsRouter } from "./routes/admin-products.routes.js";
 import { healthRouter } from "./routes/health.routes.js";
 import { protectedRouter } from "./routes/protected.routes.js";
+import { publicCatalogRouter } from "./routes/public-catalog.routes.js";
 import { sellerApplicationsRouter, adminSellerApplicationsRouter } from "./routes/seller-applications.routes.js";
+import { sellerProductsRouter } from "./routes/seller-products.routes.js";
 import { asyncHandler } from "./utils/async-handler.js";
 
 export function createApp(): Express {
@@ -35,16 +38,19 @@ export function createApp(): Express {
   app.get("/", (_req, res) => {
     res.status(200).json({
       service: "pixelmart-api",
-      phase: 2,
+      phase: 5,
       documentation: "/health",
     });
   });
 
   app.use("/health", healthRouter);
+  app.use("/api", publicCatalogRouter);
   app.use("/api", protectedRouter);
   app.use("/api", sellerApplicationsRouter);
+  app.use("/api/seller", sellerProductsRouter);
   app.use("/api/admin", adminRouter);
   app.use("/api/admin", adminSellerApplicationsRouter);
+  app.use("/api/admin", adminProductsRouter);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

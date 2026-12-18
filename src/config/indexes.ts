@@ -41,5 +41,27 @@ export async function ensureIndexes(db: Db): Promise<void> {
     },
   ]);
 
+  await db.collection("categories").createIndexes([
+    { key: { slug: 1 }, name: "category_slug_unique", unique: true },
+    { key: { sortOrder: 1, name: 1 }, name: "category_sort_order" },
+  ]);
+
+  await db.collection("files").createIndexes([
+    { key: { storageKey: 1 }, name: "file_storage_key_unique", unique: true },
+    { key: { ownerId: 1, createdAt: -1 }, name: "file_owner_created" },
+  ]);
+
+  await db.collection("products").createIndexes([
+    { key: { slug: 1 }, name: "product_slug_unique", unique: true },
+    { key: { sellerId: 1, slug: 1 }, name: "product_seller_slug_unique", unique: true },
+    { key: { sellerId: 1, status: 1, createdAt: -1 }, name: "product_seller_status" },
+    { key: { status: 1, categoryId: 1, publishedAt: -1 }, name: "product_status_category" },
+    { key: { status: 1, priceCents: 1 }, name: "product_status_price" },
+    {
+      key: { title: "text", summary: "text", tags: "text" },
+      name: "product_text_search",
+    },
+  ]);
+
   logger.info("database indexes ensured");
 }

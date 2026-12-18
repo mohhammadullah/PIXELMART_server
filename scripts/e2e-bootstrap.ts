@@ -2,6 +2,8 @@
 process.env.NODE_ENV = "test";
 process.env.MONGO_TRANSACTIONS = "false";
 process.env.MONGODB_DB = "pixelmart";
+// Raise the API rate limit for parallel Playwright E2E workers sharing localhost.
+process.env.RATE_LIMIT_MAX = process.env.RATE_LIMIT_MAX ?? "10000";
 
 import { MongoMemoryServer } from "mongodb-memory-server";
 import { createServer } from "node:http";
@@ -18,12 +20,14 @@ process.env.MONGODB_URI = uri;
 // Now import env-dependent modules (env.ts parses process.env at import time)
 const { connectDb, closeDb, getDb } = await import("../src/config/db.js");
 const { ensureIndexes } = await import("../src/config/indexes.js");
+const { ensureDefaultCategories } = await import("../src/config/categories.js");
 const { initAuth, getAuth } = await import("../src/config/auth.js");
 const { createApp } = await import("../src/app.js");
 
-// Connect to DB, ensure indexes, init auth, then create app
+// Connect to DB, ensure indexes, ensure taxonomy categories, init auth, then create app
 await connectDb();
 await ensureIndexes(getDb());
+await ensureDefaultCategories(getDb());
 initAuth();
 
 // Seed a test-only admin. Browser e2e cannot elevate a role through the UI,

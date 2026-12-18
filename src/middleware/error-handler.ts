@@ -42,6 +42,15 @@ export function errorHandler(
     statusCode = 400;
     code = "INVALID_JSON";
     message = "Malformed JSON body";
+  } else if (
+    typeof err === "object" &&
+    err !== null &&
+    "type" in err &&
+    (err as { type?: unknown }).type === "entity.too.large"
+  ) {
+    statusCode = 413;
+    code = "PAYLOAD_TOO_LARGE";
+    message = "Request payload exceeds the allowed size limit";
   }
 
   if (statusCode >= 500) {
