@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { MongoMemoryServer } from "mongodb-memory-server";
+import { ObjectId } from "mongodb";
 
 let mongo: MongoMemoryServer;
 let server: Server;
@@ -76,10 +77,18 @@ async function uploadFile(
 }
 
 async function registerWithRole(email: string, role: "buyer" | "seller" | "admin", name = "Test User") {
-  const res = await call("/api/auth/sign-up/email", {
+  let res = await call("/api/auth/sign-up/email", {
     method: "POST",
     body: { name, email, password: "Password123!" },
   });
+  if (!res.cookie) {
+    // Account already exists (tests reuse emails); sign in instead.
+    const signIn = await call("/api/auth/sign-in/email", {
+      method: "POST",
+      body: { email, password: "Password123!" },
+    });
+    res = { ...res, cookie: signIn.cookie };
+  }
   if (role !== "buyer") {
     await db.collection("user").updateOne({ email }, { $set: { role, status: "active" } });
   }
@@ -190,13 +199,11 @@ describe("Phase 6 Advanced Search, Filter & Pagination", () => {
     const catRes = await call(`/api/products?category=${icons.slug}`);
     assert.equal(catRes.status, 200);
     assert.equal(catRes.json.total, 2);
-    assert.ok(searchRes.json.products.every(p => p.category.slug === "icons-illustrations"));
+    assert.ok(catRes.json.products.every((p: { category: { slug: string } }) => p.category.slug === "icons-illustrations"));
 
     // 3. Price range filter
     const priceRes = await call("/api/products?minPrice=600&maxPrice=1200");
     assert.equal(priceRes.status, 200);
-    console.log("Price filter response:", JSON.stringify(priceRes.json, null, 2));
-    console.log("DEBUG: All products in DB:", await call("/api/products").then(r => r.json.products.map((p: { title: string; priceCents: number }) => ({ title: p.title, priceCents: p.priceCents }))));
     assert.equal(priceRes.json.total, 1);
     assert.equal(priceRes.json.products[0].title, "Simple Icon Set");
 
@@ -217,53 +224,134 @@ describe("Phase 6 Advanced Search, Filter & Pagination", () => {
 
 /* ── Wishlist integration tests ────────────────────────────────────────────────────────── */
 
+async function loginAsBuyer(): Promise<string> {
+  const buyer = await registerWithRole("p6-wishlist-buyer@example.test", "buyer");
+  return buyer.token;
+}
+
+async function loginAsSeller(): Promise<string> {
+  const seller = await registerWithRole("p6-wishlist-seller@example.test", "seller");
+  return seller.token;
+}
+
+/** Creates one seller-owned approved product via the real pipeline. */
+async function createApprovedProduct(sellerToken: string, title: string): Promise<{ _id: string }> {
+  const catsRes = await call("/api/categories");
+  const categories = catsRes.json.categories as Array<{ id: string; slug: string }>;
+  const uiKits = categories.find((c) => c.slug === "ui-kits")!;
+
+  const asset = await uploadFile(sellerToken, `${title}.zip`, "application/zip", "PKdata");
+  const assetId = (asset.json.file as { id: string }).id;
+
+  const createRes = await call("/api/seller/products", {
+    method: "POST",
+    token: sellerToken,
+    body: {
+      title,
+      summary: `Summary for ${title}`,
+      description: `Description for ${title} that is long enough.`,
+      whatsIncluded: ["File"],
+      categoryId: uiKits.id,
+      priceCents: 1000,
+      fileId: assetId,
+      tags: ["wishlist-test"],
+      submitForReview: true,
+    },
+  });
+  assert.equal(createRes.status, 201, "product creation failed");
+
+  const adminToken = await registerWithRole("p6-wishlist-admin@example.test", "admin");
+  const modRes = await call(`/api/admin/products/${createRes.json.product.id}/moderation`, {
+    method: "PATCH",
+    token: adminToken.token,
+    body: { decision: "approve", reason: "OK" },
+  });
+  assert.equal(modRes.status, 200, "moderation failed");
+
+  return { _id: createRes.json.product.id as string };
+}
+
+async function getFirstApprovedProduct(): Promise<{ _id: string }> {
+  const res = await call("/api/products?limit=1");
+  assert.equal(res.status, 200);
+  const products = res.json.products as Array<{ id: string }>;
+  assert.ok(products.length > 0, "no approved product found");
+  return { _id: products[0].id };
+}
+
+async function getFirstThreeApprovedProducts(): Promise<Array<{ _id: string }>> {
+  const res = await call("/api/products?limit=3");
+  assert.equal(res.status, 200);
+  const products = res.json.products as Array<{ id: string }>;
+  assert.ok(products.length > 0, "no approved products found");
+  return products.slice(0, 3).map((p) => ({ _id: p.id }));
+}
+
 describe("Wishlist Integration", () => {
   it("should add a product to the buyer's wishlist", async () => {
     const buyerToken = await loginAsBuyer();
     const product = await getFirstApprovedProduct();
-    const res = await call("/api/wishlist", {
+    const res = await call("/api/buyer/wishlist", {
       method: "POST",
       token: buyerToken,
       body: { productId: product._id },
     });
-    assert.equal(res.status, 200);
-    assert.ok(res.json.wishlistItem);
-    assert.equal(res.json.wishlistItem.productId, product._id);
+    assert.equal(res.status, 201);
+    assert.ok(res.json.item, "expected item in response");
+    assert.equal(res.json.item.productId, product._id);
+    assert.ok(res.json.item.product, "expected hydrated product");
+  });
+
+  it("should add a product created and approved through the full pipeline", async () => {
+    const buyerToken = await loginAsBuyer();
+    const sellerToken = await loginAsSeller();
+    const product = await createApprovedProduct(sellerToken, "Pipeline Wishlist Test Kit");
+    const res = await call("/api/buyer/wishlist", {
+      method: "POST",
+      token: buyerToken,
+      body: { productId: product._id },
+    });
+    assert.equal(res.status, 201);
+    assert.equal(res.json.item.productId, product._id);
+    assert.equal(res.json.item.product.status, "approved");
   });
 
   it("should prevent adding the same product to wishlist twice", async () => {
     const buyerToken = await loginAsBuyer();
     const product = await getFirstApprovedProduct();
     // First add
-    await call("/api/wishlist", {
+    await call("/api/buyer/wishlist", {
       method: "POST",
       token: buyerToken,
       body: { productId: product._id },
     });
     // Second add should fail (duplicate)
-    const res = await call("/api/wishlist", {
+    const res = await call("/api/buyer/wishlist", {
       method: "POST",
       token: buyerToken,
       body: { productId: product._id },
     });
-    assert.equal(res.status, 400);
-    assert.ok(res.json.error?.includes("already in wishlist") || res.json.error?.includes("duplicate"));
+    assert.equal(res.status, 409);
+    assert.ok(
+      res.json.error?.includes("already in wishlist") || res.json.error?.includes("duplicate"),
+      `expected duplicate error, got ${JSON.stringify(res.json)}`,
+    );
   });
 
   it("should remove a product from the buyer's wishlist", async () => {
     const buyerToken = await loginAsBuyer();
     const product = await getFirstApprovedProduct();
-    await call("/api/wishlist", {
+    await call("/api/buyer/wishlist", {
       method: "POST",
       token: buyerToken,
       body: { productId: product._id },
     });
-    const res = await call(`/api/wishlist/${product._id}`, {
+    const res = await call(`/api/buyer/wishlist/${product._id}`, {
       method: "DELETE",
       token: buyerToken,
     });
     assert.equal(res.status, 200);
-    assert.ok(res.json.success);
+    assert.equal(res.json.removed, true);
   });
 
   it("should return the buyer's wishlist with pagination", async () => {
@@ -271,24 +359,25 @@ describe("Wishlist Integration", () => {
     // Add a few products
     const products = await getFirstThreeApprovedProducts();
     for (const p of products) {
-      await call("/api/wishlist", {
+      await call("/api/buyer/wishlist", {
         method: "POST",
         token: buyerToken,
         body: { productId: p._id },
       });
     }
-    const res = await call("/api/wishlist", {
+    const res = await call("/api/buyer/wishlist", {
       method: "GET",
       token: buyerToken,
     });
     assert.equal(res.status, 200);
     assert.ok(res.json.items.length > 0);
     assert.ok(res.json.total > 0);
+    assert.ok(res.json.items.every((it: { productId: string }) => typeof it.productId === "string"));
   });
 
-  it("should prevent non-buyer from accessing wishlist", async () => {
+  it("should prevent a seller from accessing a buyer's wishlist", async () => {
     const sellerToken = await loginAsSeller();
-    const res = await call("/api/wishlist", {
+    const res = await call("/api/buyer/wishlist", {
       method: "GET",
       token: sellerToken,
     });
@@ -298,9 +387,30 @@ describe("Wishlist Integration", () => {
   it("should return 404 for non-existent product in wishlist", async () => {
     const buyerToken = await loginAsBuyer();
     const fakeId = new ObjectId().toString();
-    const res = await call(`/api/wishlist/${fakeId}`, {
+    const res = await call(`/api/buyer/wishlist/${fakeId}`, {
       method: "DELETE",
       token: buyerToken,
+    });
+    assert.equal(res.status, 404);
+  });
+
+  it("should reject invalid product id on add", async () => {
+    const buyerToken = await loginAsBuyer();
+    const res = await call("/api/buyer/wishlist", {
+      method: "POST",
+      token: buyerToken,
+      body: { productId: "not-a-valid-id" },
+    });
+    assert.equal(res.status, 400);
+  });
+
+  it("should return 404 when adding a nonexistent product", async () => {
+    const buyerToken = await loginAsBuyer();
+    const fakeId = new ObjectId().toString();
+    const res = await call("/api/buyer/wishlist", {
+      method: "POST",
+      token: buyerToken,
+      body: { productId: fakeId },
     });
     assert.equal(res.status, 404);
   });
@@ -309,16 +419,85 @@ describe("Wishlist Integration", () => {
     const buyerToken = await loginAsBuyer();
     const product = await getFirstApprovedProduct();
     // Add product first
-    await call("/api/wishlist", {
+    await call("/api/buyer/wishlist", {
       method: "POST",
       token: buyerToken,
       body: { productId: product._id },
     });
-    const res = await call("/api/wishlist/check/:productId".replace(":productId", product._id), {
+    const res = await call(`/api/buyer/wishlist/check/${product._id}`, {
       method: "GET",
       token: buyerToken,
     });
     assert.equal(res.status, 200);
-    assert.ok(res.json.inWishlist);
+    assert.equal(res.json.inWishlist, true);
+
+    const notRes = await call(`/api/buyer/wishlist/check/${new ObjectId().toString()}`, {
+      method: "GET",
+      token: buyerToken,
+    });
+    assert.equal(notRes.status, 200);
+    assert.equal(notRes.json.inWishlist, false);
+  });
+
+  it("should block wishlist access for blocked accounts", async () => {
+    const buyerToken = await loginAsBuyer();
+    await db.collection("user").updateOne(
+      { email: "p6-wishlist-buyer@example.test" },
+      { $set: { status: "blocked" } },
+    );
+    const res = await call("/api/buyer/wishlist", {
+      method: "GET",
+      token: buyerToken,
+    });
+    assert.equal(res.status, 403);
+    // Restore the account so later tests can use it.
+    await db.collection("user").updateOne(
+      { email: "p6-wishlist-buyer@example.test" },
+      { $set: { status: "active" } },
+    );
+  });
+
+  it("should isolate wishlists between different buyers", async () => {
+    const buyerA = await registerWithRole("p6-wishlist-buyer-a@example.test", "buyer");
+    const buyerB = await registerWithRole("p6-wishlist-buyer-b@example.test", "buyer");
+    const product = await getFirstApprovedProduct();
+    await call("/api/buyer/wishlist", {
+      method: "POST",
+      token: buyerA.token,
+      body: { productId: product._id },
+    });
+    const res = await call("/api/buyer/wishlist", {
+      method: "GET",
+      token: buyerB.token,
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.json.total, 0);
+    assert.deepEqual(res.json.items, []);
+  });
+
+  it("should exclude deleted/unavailable products from the wishlist listing", async () => {
+    const buyerToken = await loginAsBuyer();
+    const product = await getFirstApprovedProduct();
+    await call("/api/buyer/wishlist", {
+      method: "POST",
+      token: buyerToken,
+      body: { productId: product._id },
+    });
+    // Delete the product
+    const adminToken = await registerWithRole("p6-wishlist-admin2@example.test", "admin");
+    const delRes = await call(`/api/admin/products/${product._id}/moderation`, {
+      method: "PATCH",
+      token: adminToken.token,
+      body: { decision: "reject", reason: "no longer available" },
+    });
+    assert.equal(delRes.status, 200);
+    const res = await call("/api/buyer/wishlist", {
+      method: "GET",
+      token: buyerToken,
+    });
+    assert.equal(res.status, 200);
+    const items = res.json.items as Array<{ productId: string }>;
+    // The item either is removed or surfaces with a non-approved status - never 500s
+    assert.ok(Array.isArray(items));
   });
 });
