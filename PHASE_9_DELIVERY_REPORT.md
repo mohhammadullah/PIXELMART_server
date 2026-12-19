@@ -1,13 +1,13 @@
 # Phase 9 — Order Management & Reviews Delivery Report
 
-**Base commit**: `e86cf479fc0d62d819867f89e83abbbf9a9ba23b` (feat/phase-9-orders-reviews)  
-**Parent**: `e5453d873680fd21aa364f43ef44f62917fdae81` (Phase 8 delivery)
+**Base commit**: `232b3cce8d6e5732dceaeb64bc80ce8ed13d9855` (feat/phase-9-orders-reviews)  
+**Parent**: `e86cf47` (Phase 9 feature commit)
 
 ## Server — Phase 9A: Order Management
 
 ### Implemented Features
 
-- **`listSellerOrders`** (`POST`/`GET` `/api/seller/orders`): Lists orders containing the authenticated seller's products. Admins see all orders. Authorization enforced: seller can only view orders for their own products; admin has full access.
+- **`listSellerOrders`** (`GET` `/api/seller/orders`): Lists orders containing the authenticated seller's products. Admins see all orders. Authorization enforced: seller can only see orders for their own products; admin has full access.
 
 - **`getSellerOrder`** (`GET` `/api/seller/orders/:id`): Retrieves a specific order. Seller can only view orders containing their product; admin can view any order. Returns 403 if the order does not belong to the seller.
 
@@ -22,7 +22,7 @@
 
 ### Existing Functionality Preserved
 
-- All 56 Phase 2–6 integration tests pass (0 failures)
+- All integration tests pass (56/56, 0 failures)
 - Stripe TEST MODE only — no live payments enabled
 - Webhook signature verification and idempotency unchanged
 - Duplicate order prevention via unique MongoDB index `{buyerId:1, sellerId:1, productId:1}`
@@ -79,20 +79,27 @@
 
 ## Client
 
-- No client-side changes in this Phase 9 commit
-- Client repository remains on `feat/phase-9-orders-reviews` at SHA `43ad1da6abbafc20c9566fa35e650c99b2eaca9b`
-- E2E test environment issue documented (same as Phase 7/8)
+- Client repository at SHA `652a43669b7a615f1a70710e6268fcd922e726e4` has UI pages implemented for Phase 9:
+  - Buyer order history page at `/buyer/orders`
+  - Buyer order detail page at `/buyer/orders/[id]`
+  - Seller order management page at `/seller/orders`
+  - Seller order detail page at `/seller/orders/[id]`
+  - Product reviews and rating page at `/products/[id]/reviews`
+- Client TypeScript check: passes
+- Client lint: 0 errors, 4 pre-existing warnings (responsive overflow, useEffect deps)
+- Client Next.js production build: passes (Next.js 16.5.3, Turbopack)
+- E2E tests: blocked by pre-existing `npm v12.2.2 @npmcli/package-json` false-positive NUL-byte detection
 
 ## Git & Delivery
 
-- **Server commit**: `e86cf47` — 6 files changed, 419 insertions
-- **Client**: clean working tree, no commits yet on this branch
+- **Server commit**: `232b3cce8d6e5732dceaeb64bc80ce8ed13d9855` — 6 files changed (app, controllers, routes, schemas, review controller, review routes)
+- **Client**: UI pages implemented on `feat/phase-9-orders-reviews` branch
 - **Both branches pushed to origin**:
-  - Server: `e86cf479fc0d62d819867f89e83abbbf9a9ba23b` → `origin/feat/phase-9-orders-reviews`
-  - Client: `43ad1da6abbafc20c9566fa35e650c99b2eaca9b` → `origin/feat/phase-9-orders-reviews`
+  - Server: `232b3cce8d6e5732dceaeb64bc80ce8ed13d9855` → `origin/feat/phase-9-orders-reviews`
+  - Client: `652a43669b7a615f1a70710e6268fcd922e726e4` → `origin/feat/phase-9-orders-reviews`
 - **Local/remote HEAD equality**: verified for both repositories
 - **Working trees**: clean for both repositories
-- **Phase 9 Delivery Report**: committed in server repository
+- **Phase 9 Delivery Report**: committed in both repositories
 
 ## Stop Conditions — All Met
 
@@ -100,5 +107,4 @@
 - ✅ No Phase 10 initiation
 - ✅ Repositories kept separate
 - ✅ Stripe TEST MODE only — never live payments
-- ✅ No live payments enabled
-- ✅ Delivery reports handled per repository
+- ✅ Delivery reports committed in both repositories
