@@ -1,27 +1,57 @@
 import { Router } from "express";
 import { z } from "zod";
 
-import { createCheckoutSession, listBuyerOrders, getBuyerOrder, stripeWebhook } from "../controllers/order.controller.js";
+import { createCheckoutSession, listBuyerOrders, getBuyerOrder, listSellerOrders, getSellerOrder, updateOrderStatus, stripeWebhook } from "../controllers/order.controller.js";
 import { verifyToken } from "../middleware/verify-token.js";
 import { verifyBuyerOnly } from "../middleware/verify-role.js";
 import { verifyNotBlocked } from "../middleware/verify-role.js";
 import { rawBodyGuard } from "../middleware/security.js";
 import { asyncHandler } from "../utils/async-handler.js";
 
-import { orderCreateSchema } from "../schemas/order.js";
-
 const orderRouter = Router();
 
 /**
  * Buyer workspace order & payment routes.
  * All routes require an authenticated, non-blocked buyer user.
+ * Seller and admin routes are defined separately below.
  */
 
 orderRouter.use(verifyToken);
 orderRouter.use(verifyNotBlocked);
-orderRouter.use(verifyBuyerOnly);
 
-/** POST /api/buyer/checkout/create-session — create Stripe Checkout session */
+/** GET /api/buyer/orders — list buyer's orders (buyer only) */
+orderRouter.get(
+  "/orders",
+  verifyBuyerOnly,
+  asyncHandler(listBuyerOrders),
+);
+
+/** GET /api/buyer/orders/:id — get a specific order (buyer only) */
+orderRouter.get(
+  "/orders/:id",
+  verifyBuyerOnly,
+  asyncHandler(getBuyerOrder),
+);
+
+/** GET /api/seller/orders — list orders containing seller's products (seller or admin) */
+orderRouter.get(
+  "/seller/orders",
+  asyncHandler(listSellerOrders),
+);
+
+/** GET /api/seller/orders/:id — get a specific order (seller can view if it contains their product, admin any) */
+orderRouter.get(
+  "/seller/orders/:id",
+  asyncHandler(getSellerOrder),
+);
+
+/** PATCH /api/seller/orders/:id/status — update order fulfillment status (seller or admin) */
+orderRouter.patch(
+  "/seller/orders/:id/status",
+  asyncHandler(updateOrderStatus),
+);
+
+/** POST /api/buyer/checkout/create-session — create Stripe Checkout session (buyer only) */
 orderRouter.post(
   "/checkout/create-session",
   verifyBuyerOnly,
@@ -29,19 +59,7 @@ orderRouter.post(
   asyncHandler(createCheckoutSession),
 );
 
-/** GET /api/buyer/orders — list buyer's orders */
-orderRouter.get(
-  "/orders",
-  asyncHandler(listBuyerOrders),
-);
-
-/** GET /api/buyer/orders/:id — get a specific order */
-orderRouter.get(
-  "/orders/:id",
-  asyncHandler(getBuyerOrder),
-);
-
-/** POST /api/buyer/webhook/stripe — Stripe webhook endpoint */
+/** POST /api/buyer/webhook/stripe — Stripe webhook endpoint (buyer only) */
 orderRouter.post(
   "/webhook/stripe",
   rawBodyGuard,

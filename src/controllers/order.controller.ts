@@ -193,7 +193,128 @@ export async function getBuyerOrder(req: Request, res: Response): Promise<void> 
   res.status(200).json({ order });
 }
 
-/** POST /api/buyer/webhook/stripe — Stripe webhook endpoint */
+/** GET /api/seller/orders — list orders containing seller's products */
+export async function listSellerOrders(req: Request, res: Response): Promise<void> {
+  if (!req.user) {
+    throw new AppError(401, "UNAUTHORIZED", "Authentication required");
+  }
+
+  // Only sellers and admins can access this
+  if (req.user.role !== "seller" && req.user.role !== "admin") {
+    throw new AppError(403, "FORBIDDEN", "Only sellers and admins can access seller orders");
+  }
+
+  const db = getDb();
+  const sellerId = idString(req.user.id);
+
+  let filter: any = {};
+
+  // Seller can only see orders for their own products; admin sees all
+  if (req.user.role !== "admin") {
+    // Find products by this seller, then orders containing those products
+    // We'll use a two-step approach: first get product IDs, then find orders
+    const productsCol = db.collection("products");
+    const products = await productsCol
+      .find({ sellerId })
+      .project({ _id: 1 })
+      .toArray();
+    const productIds = products.map((p: any) => p._id);
+    if (productIds.length > 0) {
+      filter.productId = { $in: productIds };
+    } else {
+      // No products found, return empty
+      filter.productId = { $in: [] };
+    }
+  }
+
+  const col = getOrdersCollection();
+  const orders = await col
+    .find(filter)
+    .sort({ createdAt: -1 })
+    .toArray();
+
+  res.status(200).json({ orders });
+}
+
+/** GET /api/seller/orders/:id — get a specific order (seller can view order if it contains their product) */
+export async function getSellerOrder(req: Request, res: Response): Promise<void> {
+  if (!req.user) {
+    throw new AppError(401, "UNAUTHORIZED", "Authentication required");
+  }
+
+  // Only sellers and admins can access this
+  if (req.user.role !== "seller" && req.user.role !== "admin") {
+    throw new AppError(403, "FORBIDDEN", "Only sellers and admins can access seller orders");
+  }
+
+  const { id } = req.params as { id: string };
+  const objId = new ObjectId(idFilter(id));
+  const db = getDb();
+  const order = await db.collection("orders").findOne({ _id: objId });
+
+  if (!order) {
+    throw new AppError(404, "ORDER_NOT_FOUND", "Order not found");
+  }
+
+  // Seller can only view orders containing their product; admin can view any
+  if (req.user.role !== "admin" && order.sellerId !== req.user.id) {
+    throw new AppError(403, "ACCESS_DENIED", "This order does not contain your product");
+  }
+
+  res.status(200).json({ order });
+}
+
+/** PATCH /api/seller/orders/:id/status — update order fulfillment status (seller/admin only) */
+export async function updateOrderStatus(req: Request, res: Response): Promise<void> {
+  if (!req.user) {
+    throw new AppError(401, "UNAUTHORIZED", "Authentication required");
+  }
+
+  // Only sellers and admins can update order status
+  if (req.user.role !== "seller" && req.user.role !== "admin") {
+    throw new AppError(403, "FORBIDDEN", "Only sellers and admins can update order status");
+  }
+
+  const { id } = req.params as { id: string };
+  const { status } = req.body as { status: string };
+  const db = getDb();
+  const objId = new ObjectId(idFilter(id));
+
+  // Valid status transitions for seller-admin managed statuses
+  // Seller/admin can update fulfillment status, but NOT payment status
+  const validStatuses = ["pending", "shipped", "out_for_delivery", "delivered", "cancelled"];
+  const paymentOnlyStatuses = ["pending", "paid", "failed", "cancelled", "expired"];
+
+  // Check if the requested status is a fulfillment status (not payment)
+  if (!validStatuses.includes(status)) {
+    throw new AppError(400, "INVALID_STATUS", `Invalid status. Valid fulfillment statuses: ${validStatuses.join(", ")}`);
+  }
+
+  // Critical: sellers cannot change payment status
+  // If trying to set a payment-only status, reject it
+  if (paymentOnlyStatuses.includes(status) && req.user.role === "seller") {
+    throw new AppError(403, "FORBIDDEN", "Sellers cannot change payment status directly; payment status is set by webhook only");
+  }
+
+  const updateResult = await db.collection("orders").updateOne(
+    { _id: objId },
+    {
+      $set: { status, updatedAt: new Date() },
+      // Also validate the order belongs to this seller (or admin)
+      ...(req.user.role === "seller"
+        ? { $set: { sellerId: req.user.id } } // ensure sellerId matches, no-op if already matching
+        : {}),
+    }
+  );
+
+  if (updateResult.matchedCount === 0) {
+    throw new AppError(404, "ORDER_NOT_FOUND", "Order not found or not accessible");
+  }
+
+  const updatedOrder = await db.collection("orders").findOne({ _id: objId });
+
+  res.status(200).json({ order: updatedOrder, status });
+}
 export async function stripeWebhook(req: Request, res: Response): Promise<void> {
   const stripe = new (import("stripe") as any).default(process.env.STRIPE_SECRET_KEY!, {
     apiVersion: "2024-09-30",

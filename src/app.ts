@@ -17,6 +17,7 @@ import { publicCatalogRouter } from "./routes/public-catalog.routes.js";
 import { sellerApplicationsRouter, adminSellerApplicationsRouter } from "./routes/seller-applications.routes.js";
 import { sellerProductsRouter } from "./routes/seller-products.routes.js";
 import { orderRouter } from "./routes/order.routes.js";
+import { reviewRouter } from "./routes/review.routes.js";
 import { asyncHandler } from "./utils/async-handler.js";
 
 export function createApp(): Express {
@@ -52,6 +53,7 @@ export function createApp(): Express {
   app.use("/api/buyer", buyerRouter);
   app.use("/api/seller", sellerProductsRouter);
   app.use("/api/buyer", orderRouter);
+  app.use("/api/buyer", reviewRouter);
   app.use("/api/admin", adminRouter);
   app.use("/api/admin", adminSellerApplicationsRouter);
   app.use("/api/admin", adminProductsRouter);
