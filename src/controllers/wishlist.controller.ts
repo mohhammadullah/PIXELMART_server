@@ -132,7 +132,7 @@ export async function addToWishlist(req: Request, res: Response): Promise<void> 
   } catch (error: unknown) {
     // Check for duplicate key error (MongoDB error code 11000)
     if (error instanceof Error && "code" in error && (error as { code: number }).code === 11000) {
-      throw new AppError(409, "WISHLIST_DUPLICATE", "Product is already in your wishlist");
+      throw new AppError(409, "WISHLIST_DUPLICATE", "Product is already in wishlist");
     }
     throw error;
   }
