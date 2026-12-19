@@ -19,6 +19,7 @@ export function requireRoles(...allowed: Role[]) {
 }
 
 export const verifyBuyer = requireRoles("buyer", "seller", "admin");
+export const verifyBuyerOnly = requireRoles("buyer");
 export const verifySeller = requireRoles("seller", "admin");
 export const verifyAdmin = requireRoles("admin");
 
