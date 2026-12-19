@@ -1,10 +1,10 @@
 import { z } from "zod";
 
-import { commonSchemas } from "../middleware/validate.js";
+const productIdSchema = z.string().regex(/^[0-9a-fA-F]{24}$/, "Invalid product id");
 
 export const wishlistAddSchema = z
   .object({
-    productId: commonSchemas.id,
+    productId: productIdSchema,
   })
   .strict();
 
