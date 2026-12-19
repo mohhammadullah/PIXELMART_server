@@ -48,7 +48,7 @@ export function createApp(): Express {
   app.use("/api", publicCatalogRouter);
   app.use("/api", protectedRouter);
   app.use("/api", sellerApplicationsRouter);
-  app.use("/api", buyerRouter);
+  app.use("/api/buyer", buyerRouter);
   app.use("/api/seller", sellerProductsRouter);
   app.use("/api/admin", adminRouter);
   app.use("/api/admin", adminSellerApplicationsRouter);
