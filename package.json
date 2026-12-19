@@ -23,6 +23,7 @@
     "helmet": "^8.1.0",
     "jose": "^6.3.1",
     "mongodb": "^7.10.1",
+    "stripe": "^23.4.0",
     "zod": "^3.25.76"
   },
   "devDependencies": {
