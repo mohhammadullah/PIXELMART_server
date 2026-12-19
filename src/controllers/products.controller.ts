@@ -303,7 +303,6 @@ export async function listPublicProducts(req: Request, res: Response): Promise<v
   const skip = (p - 1) * l;
 
   const filter: Record<string, unknown> = { status: "approved" };
-const priceFilter: Record<string, number> = {};
   let resolvedCategory: { id: string; name: string; slug: string; description: string } | null = null;
 
   if (category) {
@@ -328,6 +327,7 @@ const priceFilter: Record<string, number> = {};
   }
 
   if (minPrice !== undefined || maxPrice !== undefined) {
+    const priceFilter: Record<string, unknown> = {};
     if (minPrice !== undefined) priceFilter.$gte = minPrice;
     if (maxPrice !== undefined) priceFilter.$lte = maxPrice;
     filter.priceCents = priceFilter;
