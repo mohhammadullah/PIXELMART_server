@@ -112,6 +112,7 @@ describe("Phase 2 database foundation", () => {
       "session",
       "user",
       "verification",
+      "wishlist",
     ]);
 
     const userIndexes = await db.collection("user").indexes();
