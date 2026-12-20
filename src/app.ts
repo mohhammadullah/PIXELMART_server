@@ -19,6 +19,11 @@ import { sellerProductsRouter } from "./routes/seller-products.routes.js";
 import { orderRouter } from "./routes/order.routes.js";
 import { recommendationRouter } from "./routes/recommendation.routes.js";
 import { reviewRouter } from "./routes/review.routes.js";
+import {
+  adminAnalyticsRouter,
+  buyerAnalyticsRouter,
+  sellerAnalyticsRouter,
+} from "./routes/analytics.routes.js";
 import { asyncHandler } from "./utils/async-handler.js";
 
 export function createApp(): Express {
@@ -59,6 +64,9 @@ export function createApp(): Express {
   app.use("/api/admin", adminRouter);
   app.use("/api/admin", adminSellerApplicationsRouter);
   app.use("/api/admin", adminProductsRouter);
+  app.use("/api/admin", adminAnalyticsRouter);
+  app.use("/api/seller", sellerAnalyticsRouter);
+  app.use("/api/buyer", buyerAnalyticsRouter);
 
   app.use(notFoundHandler);
   app.use(errorHandler);
