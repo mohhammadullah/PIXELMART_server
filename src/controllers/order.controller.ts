@@ -1,18 +1,50 @@
-import { randomBytes } from "node:crypto";
 import type { Request, Response } from "express";
-import { ObjectId } from "mongodb";
+import { ObjectId, type Collection, type Filter } from "mongodb";
+import Stripe from "stripe";
 
-import { type UserDoc, getDb, idString, idFilter } from "../config/db.js";
+import { getDb, idString, idFilter } from "../config/db.js";
 import { AppError } from "../errors/app-error.js";
 import type { OrderDoc, OrderStatus } from "../schemas/order.js";
+import type { ProductDoc } from "../types/product.js";
 
-let ordersCollectionCache: any = null;
+/** Order document as persisted in MongoDB (ObjectId references). */
+interface StoredOrderDoc {
+  _id?: ObjectId;
+  buyerId: string;
+  sellerId: string;
+  productId: ObjectId;
+  amountCents: number;
+  commissionCents: number;
+  sellerShareCents: number;
+  status: string;
+  stripeCheckoutSessionId?: string | undefined;
+  stripePaymentIntentId?: string | undefined;
+  createdAt: Date;
+  updatedAt: Date;
+}
 
-function getOrdersCollection(): any {
-  if (!ordersCollectionCache) {
-    ordersCollectionCache = getDb().collection("orders");
+function getOrdersCollection(): Collection<StoredOrderDoc> {
+  return getDb().collection<StoredOrderDoc>("orders");
+}
+
+function toObjectId(value: string): ObjectId | null {
+  return ObjectId.isValid(value) ? new ObjectId(value) : null;
+}
+
+function isDuplicateKeyError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const candidate = error as { code?: unknown; codeName?: unknown };
+  return candidate.code === 11000 || candidate.codeName === "DuplicateKey";
+}
+
+function getStripe(): Stripe {
+  const secretKey = process.env.STRIPE_SECRET_KEY;
+  if (!secretKey) {
+    throw new AppError(503, "PAYMENTS_UNAVAILABLE", "Stripe is not configured");
   }
-  return ordersCollectionCache;
+  return new Stripe(secretKey, {
+    apiVersion: "2024-09-30" as Stripe.LatestApiVersion,
+  });
 }
 
 async function ensureOrderIndexes(): Promise<void> {
@@ -24,6 +56,121 @@ async function ensureOrderIndexes(): Promise<void> {
   await col.createIndex({ createdAt: -1 });
 }
 
+function splitCommission(amountCents: number): {
+  commissionCents: number;
+  sellerShareCents: number;
+} {
+  // Calculate commission: 10% platform, 90% seller.
+  // Rounding: Math.round for commission; seller gets the remainder.
+  let commissionCents = Math.round(amountCents * 0.1);
+  let sellerShareCents = amountCents - commissionCents;
+
+  // Ensure seller gets at least 1 cent if amount > 0.
+  if (amountCents > 0 && sellerShareCents === 0) {
+    commissionCents -= 1;
+    sellerShareCents = 1;
+  }
+
+  return { commissionCents, sellerShareCents };
+}
+
+function parseOrderRequest(body: unknown): { productId: string; quantity: number } {
+  if (typeof body !== "object" || body === null) {
+    throw new AppError(400, "INVALID_ORDER", "Invalid order data");
+  }
+  const { productId, quantity } = body as { productId?: unknown; quantity?: unknown };
+  if (typeof productId !== "string" || !ObjectId.isValid(productId)) {
+    throw new AppError(400, "INVALID_ORDER", "Invalid order data");
+  }
+  if (
+    quantity !== undefined &&
+    (typeof quantity !== "number" || !Number.isInteger(quantity) || quantity <= 0 || quantity > 100)
+  ) {
+    throw new AppError(400, "INVALID_ORDER", "Invalid order data");
+  }
+  return { productId, quantity: quantity ?? 1 };
+}
+
+async function loadApprovedProduct(productId: string): Promise<ProductDoc> {
+  const product = await getDb()
+    .collection<ProductDoc>("products")
+    .findOne({ _id: idFilter(productId), status: "approved" });
+  if (!product) {
+    throw new AppError(404, "PRODUCT_NOT_FOUND", "Product not found or not approved");
+  }
+  return product;
+}
+
+/** POST /api/buyer/orders — create an order (buyer only) */
+export async function createOrder(req: Request, res: Response): Promise<void> {
+  if (!req.user) {
+    throw new AppError(401, "UNAUTHORIZED", "Authentication required");
+  }
+
+  const buyerId = idString(req.user.id);
+  const { productId, quantity } = parseOrderRequest(req.body);
+
+  // Product price is authoritative from the approved product record; any
+  // client-supplied price field is ignored so totals cannot be tampered with.
+  const product = await loadApprovedProduct(productId);
+  if (typeof product.priceCents !== "number" || !Number.isInteger(product.priceCents) || product.priceCents <= 0) {
+    throw new AppError(400, "INVALID_ORDER", "Product price is invalid");
+  }
+
+  const amountCents = product.priceCents * quantity;
+  const { commissionCents, sellerShareCents } = splitCommission(amountCents);
+  const sellerId = idString(product.sellerId);
+  const productObjectId = new ObjectId(idString(product._id));
+
+  await ensureOrderIndexes();
+  const col = getOrdersCollection();
+  const existing = await col.findOne({
+    buyerId,
+    sellerId,
+    productId: productObjectId,
+  });
+  if (existing) {
+    throw new AppError(409, "DUPLICATE_ORDER", "This order has already been created");
+  }
+
+  const now = new Date();
+  let insertedId: ObjectId;
+  try {
+    const result = await col.insertOne({
+      buyerId,
+      sellerId,
+      productId: productObjectId,
+      amountCents,
+      commissionCents,
+      sellerShareCents,
+      status: "pending" satisfies OrderStatus,
+      createdAt: now,
+      updatedAt: now,
+    });
+    insertedId = result.insertedId;
+  } catch (error) {
+    if (isDuplicateKeyError(error)) {
+      throw new AppError(409, "DUPLICATE_ORDER", "This order has already been created");
+    }
+    throw error;
+  }
+
+  const order: OrderDoc = {
+    _id: idString(insertedId),
+    buyerId,
+    sellerId,
+    productId: idString(product._id),
+    amountCents,
+    commissionCents,
+    sellerShareCents,
+    status: "pending",
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  res.status(201).json({ order });
+}
+
 /** POST /api/buyer/checkout/create-session — create a Stripe Checkout session */
 export async function createCheckoutSession(req: Request, res: Response): Promise<void> {
   if (!req.user) {
@@ -31,78 +178,66 @@ export async function createCheckoutSession(req: Request, res: Response): Promis
   }
 
   const buyerId = idString(req.user.id);
-  const { productId, amountCents } = req.body as { productId: string; amountCents: number };
+  const { productId, quantity } = parseOrderRequest(req.body);
 
-  // Validate product exists and is approved
-  const db = getDb();
-  const productObjId = ObjectId.isValid(idFilter(productId) as string)
-    ? new ObjectId(idFilter(productId) as string)
-    : idFilter(productId) as unknown as ObjectId;
-  const product = await db.collection("products").findOne({
-    _id: productObjId,
-    status: "approved" as const,
-  });
-  if (!product) {
-    throw new AppError(404, "PRODUCT_NOT_FOUND", "Product not found or not approved");
+  const product = await loadApprovedProduct(productId);
+  if (typeof product.priceCents !== "number" || !Number.isInteger(product.priceCents) || product.priceCents <= 0) {
+    throw new AppError(400, "INVALID_ORDER", "Product price is invalid");
   }
 
-  // Validate seller exists and product belongs to seller
-  const seller = await db.collection("user").findOne({ _id: idFilter(product.sellerId) as unknown as ObjectId });
+  // Validate seller exists and product belongs to seller.
+  const sellerObjectId = toObjectId(idString(product.sellerId));
+  const seller = sellerObjectId
+    ? await getDb().collection("user").findOne({ _id: sellerObjectId })
+    : null;
   if (!seller) {
     throw new AppError(404, "SELLER_NOT_FOUND", "Seller not found");
   }
 
   const sellerId = idString(seller._id);
+  const productObjectId = new ObjectId(idString(product._id));
+  const amountCents = product.priceCents * quantity;
+  const { commissionCents, sellerShareCents } = splitCommission(amountCents);
 
-  // Calculate commission: 10% platform, 90% seller
-  // Rounding: Math.round for commission; seller gets the remainder
-  let commissionCents = Math.round(amountCents * 0.10);
-  let sellerShareCents = amountCents - commissionCents;
-
-  // Ensure seller gets at least 1 cent if amount > 0
-  if (amountCents > 0 && sellerShareCents === 0) {
-    commissionCents -= 1;
-    sellerShareCents = 1;
-  }
-
-  // Persist order record
+  // Persist order record.
   await ensureOrderIndexes();
   const col = getOrdersCollection();
-  const productObjIdForQuery = new ObjectId(idFilter(productId));
   const existing = await col.findOne({
     buyerId,
     sellerId,
-    productId: productObjIdForQuery,
+    productId: productObjectId,
   });
   if (existing) {
     throw new AppError(409, "DUPLICATE_ORDER", "This order has already been created");
   }
 
   const now = new Date();
-  const result = await col.insertOne({
-    buyerId,
-    sellerId,
-    productId: productObjIdForQuery,
-    amountCents,
-    commissionCents,
-    sellerShareCents,
-    status: "pending" as OrderStatus,
-    stripeCheckoutSessionId: undefined,
-    stripePaymentIntentId: undefined,
-    createdAt: now,
-    updatedAt: now,
-  });
+  let insertedId: ObjectId;
+  try {
+    const result = await col.insertOne({
+      buyerId,
+      sellerId,
+      productId: productObjectId,
+      amountCents,
+      commissionCents,
+      sellerShareCents,
+      status: "pending",
+      createdAt: now,
+      updatedAt: now,
+    });
+    insertedId = result.insertedId;
+  } catch (error) {
+    if (isDuplicateKeyError(error)) {
+      throw new AppError(409, "DUPLICATE_ORDER", "This order has already been created");
+    }
+    throw error;
+  }
 
-  const orderId = idString(result.insertedId);
+  const orderId = idString(insertedId);
 
-  // Create Stripe Checkout session
-  const stripe = new (import("stripe") as any).default(process.env.STRIPE_SECRET_KEY!, {
-    apiVersion: "2024-09-30",
-    httpClient: global.fetch,
-  });
-
+  // Create Stripe Checkout session.
+  const stripe = getStripe();
   const session = await stripe.checkout.sessions.create({
-    payment_method_types: ["card"],
     line_items: [
       {
         price_data: {
@@ -128,10 +263,10 @@ export async function createCheckoutSession(req: Request, res: Response): Promis
     },
   });
 
-  // Update order with Stripe session ID
+  // Update order with Stripe session ID.
   await col.updateOne(
-    { _id: new ObjectId(idString(result.insertedId)) },
-    { $set: { stripeCheckoutSessionId: session.id, status: "pending" } }
+    { _id: insertedId },
+    { $set: { stripeCheckoutSessionId: session.id, status: "pending" } },
   );
 
   const order: OrderDoc = {
@@ -161,8 +296,7 @@ export async function listBuyerOrders(req: Request, res: Response): Promise<void
   }
 
   const buyerId = idString(req.user.id);
-  const col = getOrdersCollection();
-  const orders = await col
+  const orders = await getOrdersCollection()
     .find({ buyerId })
     .sort({ createdAt: -1 })
     .toArray();
@@ -177,15 +311,17 @@ export async function getBuyerOrder(req: Request, res: Response): Promise<void> 
   }
 
   const { id } = req.params as { id: string };
-  const objId = new ObjectId(idFilter(id));
-  const db = getDb();
-  const order = await db.collection("orders").findOne({ _id: objId });
+  const orderObjectId = toObjectId(id);
+  if (!orderObjectId) {
+    throw new AppError(404, "ORDER_NOT_FOUND", "Order not found");
+  }
+  const order = await getOrdersCollection().findOne({ _id: orderObjectId });
 
   if (!order) {
     throw new AppError(404, "ORDER_NOT_FOUND", "Order not found");
   }
 
-  // Only the buyer or seller associated with the order may view it
+  // Only the buyer or seller associated with the order may view it.
   if (idString(order.buyerId) !== idString(req.user.id) && idString(order.sellerId) !== idString(req.user.id)) {
     throw new AppError(403, "ACCESS_DENIED", "You do not have access to this order");
   }
@@ -199,7 +335,7 @@ export async function listSellerOrders(req: Request, res: Response): Promise<voi
     throw new AppError(401, "UNAUTHORIZED", "Authentication required");
   }
 
-  // Only sellers and admins can access this
+  // Only sellers and admins can access this.
   if (req.user.role !== "seller" && req.user.role !== "admin") {
     throw new AppError(403, "FORBIDDEN", "Only sellers and admins can access seller orders");
   }
@@ -207,28 +343,19 @@ export async function listSellerOrders(req: Request, res: Response): Promise<voi
   const db = getDb();
   const sellerId = idString(req.user.id);
 
-  let filter: any = {};
+  const filter: Filter<StoredOrderDoc> = {};
 
-  // Seller can only see orders for their own products; admin sees all
+  // Seller can only see orders for their own products; admin sees all.
   if (req.user.role !== "admin") {
-    // Find products by this seller, then orders containing those products
-    // We'll use a two-step approach: first get product IDs, then find orders
-    const productsCol = db.collection("products");
-    const products = await productsCol
-      .find({ sellerId })
-      .project({ _id: 1 })
+    const products = await db
+      .collection<ProductDoc>("products")
+      .find({ sellerId: idFilter(sellerId) })
+      .project<{ _id: ObjectId }>({ _id: 1 })
       .toArray();
-    const productIds = products.map((p: any) => p._id);
-    if (productIds.length > 0) {
-      filter.productId = { $in: productIds };
-    } else {
-      // No products found, return empty
-      filter.productId = { $in: [] };
-    }
+    filter.productId = { $in: products.map((p) => p._id) };
   }
 
-  const col = getOrdersCollection();
-  const orders = await col
+  const orders = await getOrdersCollection()
     .find(filter)
     .sort({ createdAt: -1 })
     .toArray();
@@ -242,22 +369,24 @@ export async function getSellerOrder(req: Request, res: Response): Promise<void>
     throw new AppError(401, "UNAUTHORIZED", "Authentication required");
   }
 
-  // Only sellers and admins can access this
+  // Only sellers and admins can access this.
   if (req.user.role !== "seller" && req.user.role !== "admin") {
     throw new AppError(403, "FORBIDDEN", "Only sellers and admins can access seller orders");
   }
 
   const { id } = req.params as { id: string };
-  const objId = new ObjectId(idFilter(id));
-  const db = getDb();
-  const order = await db.collection("orders").findOne({ _id: objId });
+  const orderObjectId = toObjectId(id);
+  if (!orderObjectId) {
+    throw new AppError(404, "ORDER_NOT_FOUND", "Order not found");
+  }
+  const order = await getOrdersCollection().findOne({ _id: orderObjectId });
 
   if (!order) {
     throw new AppError(404, "ORDER_NOT_FOUND", "Order not found");
   }
 
-  // Seller can only view orders containing their product; admin can view any
-  if (req.user.role !== "admin" && order.sellerId !== req.user.id) {
+  // Seller can only view orders containing their product; admin can view any.
+  if (req.user.role !== "admin" && idString(order.sellerId) !== idString(req.user.id)) {
     throw new AppError(403, "ACCESS_DENIED", "This order does not contain your product");
   }
 
@@ -270,103 +399,126 @@ export async function updateOrderStatus(req: Request, res: Response): Promise<vo
     throw new AppError(401, "UNAUTHORIZED", "Authentication required");
   }
 
-  // Only sellers and admins can update order status
+  // Only sellers and admins can update order status.
   if (req.user.role !== "seller" && req.user.role !== "admin") {
     throw new AppError(403, "FORBIDDEN", "Only sellers and admins can update order status");
   }
 
   const { id } = req.params as { id: string };
-  const { status } = req.body as { status: string };
-  const db = getDb();
-  const objId = new ObjectId(idFilter(id));
+  const body = req.body as { status?: unknown };
+  const status = typeof body.status === "string" ? body.status : "";
+  const orderObjectId = toObjectId(id);
+  if (!orderObjectId) {
+    throw new AppError(404, "ORDER_NOT_FOUND", "Order not found");
+  }
 
-  // Valid status transitions for seller-admin managed statuses
-  // Seller/admin can update fulfillment status, but NOT payment status
+  // Seller/admin can update fulfillment status, but NOT payment status.
   const validStatuses = ["pending", "shipped", "out_for_delivery", "delivered", "cancelled"];
   const paymentOnlyStatuses = ["pending", "paid", "failed", "cancelled", "expired"];
 
-  // Check if the requested status is a fulfillment status (not payment)
   if (!validStatuses.includes(status)) {
     throw new AppError(400, "INVALID_STATUS", `Invalid status. Valid fulfillment statuses: ${validStatuses.join(", ")}`);
   }
 
-  // Critical: sellers cannot change payment status
-  // If trying to set a payment-only status, reject it
+  // Critical: sellers cannot change payment status.
   if (paymentOnlyStatuses.includes(status) && req.user.role === "seller") {
     throw new AppError(403, "FORBIDDEN", "Sellers cannot change payment status directly; payment status is set by webhook only");
   }
 
-  const updateResult = await db.collection("orders").updateOne(
-    { _id: objId },
-    {
-      $set: { status, updatedAt: new Date() },
-      // Also validate the order belongs to this seller (or admin)
-      ...(req.user.role === "seller"
-        ? { $set: { sellerId: req.user.id } } // ensure sellerId matches, no-op if already matching
-        : {}),
-    }
-  );
+  const col = getOrdersCollection();
+  const order = await col.findOne({ _id: orderObjectId });
+  if (!order) {
+    throw new AppError(404, "ORDER_NOT_FOUND", "Order not found or not accessible");
+  }
+  if (req.user.role !== "admin" && idString(order.sellerId) !== idString(req.user.id)) {
+    throw new AppError(403, "ACCESS_DENIED", "This order does not contain your product");
+  }
 
-  if (updateResult.matchedCount === 0) {
+  const updatedOrder = await col.findOneAndUpdate(
+    { _id: orderObjectId },
+    { $set: { status, updatedAt: new Date() } },
+    { returnDocument: "after" },
+  );
+  if (!updatedOrder) {
     throw new AppError(404, "ORDER_NOT_FOUND", "Order not found or not accessible");
   }
 
-  const updatedOrder = await db.collection("orders").findOne({ _id: objId });
-
   res.status(200).json({ order: updatedOrder, status });
 }
+
+function getEventOrderId(event: Stripe.Event): string | undefined {
+  const metadata = (event as unknown as { metadata?: Record<string, string> | null }).metadata;
+  return typeof metadata?.orderId === "string" ? metadata.orderId : undefined;
+}
+
+function paymentIntentIdOf(value: string | Stripe.PaymentIntent | null): string | undefined {
+  if (typeof value === "string") return value;
+  return value ? value.id : undefined;
+}
+
+async function markOrderStatus(
+  orderId: string,
+  status: OrderStatus,
+  paymentIntentId?: string,
+): Promise<boolean> {
+  const orderObjectId = toObjectId(orderId);
+  if (!orderObjectId) return false;
+  const update: Partial<StoredOrderDoc> = { status, updatedAt: new Date() };
+  if (paymentIntentId) update.stripePaymentIntentId = paymentIntentId;
+  const result = await getOrdersCollection().updateOne(
+    { _id: orderObjectId },
+    { $set: update },
+  );
+  return result.matchedCount > 0;
+}
+
+/** POST /api/buyer/webhook/stripe — Stripe webhook endpoint */
 export async function stripeWebhook(req: Request, res: Response): Promise<void> {
-  const stripe = new (import("stripe") as any).default(process.env.STRIPE_SECRET_KEY!, {
-    apiVersion: "2024-09-30",
-    httpClient: global.fetch,
-  });
-
-  const sig = req.headers["stripe-signature"] as string;
-
-  let event;
-
-  try {
-    // Use raw body for webhook signature verification
-    const rawBody = Buffer.from(req.body as string);
-    event = stripe.webhooks.constructEvent(rawBody, sig, process.env.STRIPE_WEBHOOK_SECRET!);
-  } catch (err: any) {
-    console.error(`⚠️  Webhook signature verification failed: ${err.message}`);
-    throw new AppError(400, "INVALID_SIGNATURE", `Webhook signature verification failed: ${err.message}`);
+  const stripe = getStripe();
+  const signature = req.headers["stripe-signature"];
+  const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+  if (typeof signature !== "string" || signature.length === 0 || !webhookSecret) {
+    throw new AppError(400, "INVALID_SIGNATURE", "Missing Stripe signature or webhook secret");
   }
 
-  // Handle idempotency: check if order already processed for this event
-  const { orderId } = event.metadata ?? {};
+  const rawBody = typeof req.body === "string" ? Buffer.from(req.body) : (req.body as Buffer);
 
-  if (orderId) {
-    const col = getOrdersCollection();
-    const existingOrder = await col.findOne({ _id: new ObjectId(orderId) });
+  let event: Stripe.Event;
+  try {
+    // Use raw body for webhook signature verification.
+    event = stripe.webhooks.constructEvent(rawBody, signature, webhookSecret);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown error";
+    console.error(`Webhook signature verification failed: ${message}`);
+    throw new AppError(400, "INVALID_SIGNATURE", `Webhook signature verification failed: ${message}`);
+  }
+
+  // Handle idempotency: skip if the order was already processed.
+  const eventOrderId = getEventOrderId(event);
+  if (eventOrderId) {
+    const orderObjectId = toObjectId(eventOrderId);
+    const existingOrder = orderObjectId
+      ? await getOrdersCollection().findOne({ _id: orderObjectId })
+      : null;
     if (existingOrder && existingOrder.status !== "pending") {
-      // Already processed — return 200 to acknowledge receipt
+      // Already processed — return 200 to acknowledge receipt.
       res.json({ received: true, status: existingOrder.status });
       return;
     }
   }
 
-  // Process the event
+  // Process the event.
   switch (event.type) {
     case "checkout.session.completed": {
-      const session = event.data.object as any;
-      const { orderId } = session.metadata ?? {};
-
+      const session = event.data.object;
+      const orderId = session.metadata?.orderId;
       if (orderId) {
-        const col = getOrdersCollection();
-        const updateResult = await col.updateOne(
-          { _id: new ObjectId(orderId) },
-          {
-            $set: {
-              status: "paid" as OrderStatus,
-              stripePaymentIntentId: session.payment_intent ?? undefined,
-              updatedAt: new Date(),
-            },
-          }
+        const updated = await markOrderStatus(
+          orderId,
+          "paid",
+          paymentIntentIdOf(session.payment_intent),
         );
-
-        if (updateResult.matchedCount === 0) {
+        if (!updated) {
           throw new AppError(404, "ORDER_NOT_FOUND", "Order not found for webhook event");
         }
       }
@@ -374,23 +526,11 @@ export async function stripeWebhook(req: Request, res: Response): Promise<void> 
     }
 
     case "payment_intent.succeeded": {
-      const paymentIntent = event.data.object as any;
-      const { orderId } = paymentIntent.metadata ?? {};
-
+      const paymentIntent = event.data.object;
+      const orderId = paymentIntent.metadata?.orderId;
       if (orderId) {
-        const col = getOrdersCollection();
-        const updateResult = await col.updateOne(
-          { _id: new ObjectId(orderId) },
-          {
-            $set: {
-              status: "paid" as OrderStatus,
-              stripePaymentIntentId: paymentIntent.id,
-              updatedAt: new Date(),
-            },
-          }
-        );
-
-        if (updateResult.matchedCount === 0) {
+        const updated = await markOrderStatus(orderId, "paid", paymentIntent.id);
+        if (!updated) {
           throw new AppError(404, "ORDER_NOT_FOUND", "Order not found for webhook event");
         }
       }
@@ -398,39 +538,19 @@ export async function stripeWebhook(req: Request, res: Response): Promise<void> 
     }
 
     case "checkout.session.expired": {
-      const session = event.data.object as any;
-      const { orderId } = session.metadata ?? {};
-
+      const session = event.data.object;
+      const orderId = session.metadata?.orderId;
       if (orderId) {
-        const col = getOrdersCollection();
-        await col.updateOne(
-          { _id: new ObjectId(orderId) },
-          {
-            $set: {
-              status: "expired" as OrderStatus,
-              updatedAt: new Date(),
-            },
-          }
-        );
+        await markOrderStatus(orderId, "expired");
       }
       break;
     }
 
     case "payment_intent.payment_failed": {
-      const paymentIntent = event.data.object as any;
-      const { orderId } = paymentIntent.metadata ?? {};
-
+      const paymentIntent = event.data.object;
+      const orderId = paymentIntent.metadata?.orderId;
       if (orderId) {
-        const col = getOrdersCollection();
-        await col.updateOne(
-          { _id: new ObjectId(orderId) },
-          {
-            $set: {
-              status: "failed" as OrderStatus,
-              updatedAt: new Date(),
-            },
-          }
-        );
+        await markOrderStatus(orderId, "failed");
       }
       break;
     }

@@ -1,10 +1,8 @@
 import { Router } from "express";
-import { z } from "zod";
 
-import { createCheckoutSession, listBuyerOrders, getBuyerOrder, listSellerOrders, getSellerOrder, updateOrderStatus, stripeWebhook } from "../controllers/order.controller.js";
+import { createCheckoutSession, listBuyerOrders, getBuyerOrder, listSellerOrders, getSellerOrder, updateOrderStatus, stripeWebhook, createOrder } from "../controllers/order.controller.js";
 import { verifyToken } from "../middleware/verify-token.js";
-import { verifyBuyerOnly } from "../middleware/verify-role.js";
-import { verifyNotBlocked } from "../middleware/verify-role.js";
+import { verifyBuyerOnly, verifyNotBlocked } from "../middleware/verify-role.js";
 import { rawBodyGuard } from "../middleware/security.js";
 import { asyncHandler } from "../utils/async-handler.js";
 
@@ -49,6 +47,13 @@ orderRouter.get(
 orderRouter.patch(
   "/seller/orders/:id/status",
   asyncHandler(updateOrderStatus),
+);
+
+/** POST /api/buyer/orders — create an order (buyer only) */
+orderRouter.post(
+  "/orders",
+  verifyBuyerOnly,
+  asyncHandler(createOrder),
 );
 
 /** POST /api/buyer/checkout/create-session — create Stripe Checkout session (buyer only) */

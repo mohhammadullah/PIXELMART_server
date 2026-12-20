@@ -25,33 +25,37 @@ export const buyerRouter = Router();
 
 buyerRouter.use(verifyToken);
 buyerRouter.use(verifyNotBlocked);
-buyerRouter.use(verifyBuyerOnly);
 
 buyerRouter.get(
   "/dashboard-stats",
+  verifyBuyerOnly,
   asyncHandler(getDashboardStats),
 );
 
 buyerRouter.get(
   "/wishlist",
+  verifyBuyerOnly,
   validate(wishlistListQuerySchema, "query"),
   asyncHandler(getWishlist),
 );
 
 buyerRouter.post(
   "/wishlist",
+  verifyBuyerOnly,
   validate(wishlistAddSchema, "body"),
   asyncHandler(addToWishlist),
 );
 
 buyerRouter.delete(
   "/wishlist/:productId",
+  verifyBuyerOnly,
   validate(z.object({ productId: commonSchemas.id }), "params"),
   asyncHandler(removeFromWishlist),
 );
 
 buyerRouter.get(
   "/wishlist/check/:productId",
+  verifyBuyerOnly,
   validate(z.object({ productId: commonSchemas.id }), "params"),
   asyncHandler(checkWishlist),
 );

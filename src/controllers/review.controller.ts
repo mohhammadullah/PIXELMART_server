@@ -1,23 +1,44 @@
-import { randomBytes } from "node:crypto";
 import type { Request, Response } from "express";
-import { ObjectId } from "mongodb";
+import { ObjectId, type Collection } from "mongodb";
 
-import { type UserDoc, getDb, idString, idFilter } from "../config/db.js";
+import { getDb, idString, idFilter } from "../config/db.js";
 import { AppError } from "../errors/app-error.js";
 import { type ReviewDoc, ReviewStatus } from "../schemas/review.js";
+import type { ProductDoc } from "../types/product.js";
 
 // Type assertion for Express params
 type ProductParams = { productId: string };
 
+/** Minimal order shape needed to authorize a review. */
+interface ReviewOrderRecord {
+  buyerId: string;
+  sellerId: string;
+  productId: ObjectId | string;
+  status: string;
+}
+
+/** Review document as persisted in MongoDB. */
+interface StoredReviewDoc {
+  _id?: ObjectId;
+  buyerId: string;
+  sellerId: string;
+  productId: ObjectId | string;
+  rating: number;
+  title: string;
+  content: string;
+  status: ReviewStatus;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
 /** Get orders collection directly via getDb */
-function getOrdersCollection() {
-  return getDb().collection("orders");
+function getOrdersCollection(): Collection<ReviewOrderRecord> {
+  return getDb().collection<ReviewOrderRecord>("orders");
 }
 
 /** Get reviews collection */
-function getReviewsCollection() {
-  const col = getDb().collection("reviews");
-  return col;
+function getReviewsCollection(): Collection<StoredReviewDoc> {
+  return getDb().collection<StoredReviewDoc>("reviews");
 }
 
 async function ensureReviewIndexes(): Promise<void> {
@@ -34,6 +55,12 @@ function calculateAverageRating(ratings: number[]): number {
   return Math.round((sum / ratings.length) * 10) / 10; // round to 1 decimal
 }
 
+function isDuplicateKeyError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const candidate = error as { code?: unknown; codeName?: unknown };
+  return candidate.code === 11000 || candidate.codeName === "DuplicateKey";
+}
+
 /** POST /api/buyer/products/:productId/reviews — create a review */
 export async function createReview(req: Request, res: Response): Promise<void> {
   if (!req.user) {
@@ -47,36 +74,55 @@ export async function createReview(req: Request, res: Response): Promise<void> {
     title: string;
     content: string;
   };
-  const sellerId = idString(req.body.sellerId);
+  const body = req.body as Record<string, unknown>;
 
-  // Validate product exists and is approved
+  if (typeof rating !== "number" || !Number.isInteger(rating) || rating < 1 || rating > 5) {
+    throw new AppError(400, "INVALID_RATING", "Rating must be an integer between 1 and 5");
+  }
+  if (typeof title !== "string" || title.trim().length === 0) {
+    throw new AppError(400, "INVALID_REVIEW", "Title is required");
+  }
+  if (typeof content !== "string" || content.trim().length === 0) {
+    throw new AppError(400, "INVALID_REVIEW", "Content is required");
+  }
+
+  // Validate product exists and is approved.
   const db = getDb();
-  const productObjId = ObjectId.isValid(idFilter(productId))
-    ? new ObjectId(idFilter(productId))
-    : idFilter(productId) as unknown as ObjectId;
-  const product = await db.collection("products").findOne({
-    _id: productObjId,
-    status: "approved" as const,
-  });
+  const productObjId = idFilter(productId);
+  const product = await db
+    .collection<ProductDoc>("products")
+    .findOne({ _id: productObjId, status: "approved" });
   if (!product) {
     throw new AppError(404, "PRODUCT_NOT_FOUND", "Product not found or not approved");
   }
 
-  // Seller cannot review their own product
-  if (sellerId === req.user.id) {
+  // Derive the seller from the product; any client-supplied identity
+  // fields are validated against the server-derived values.
+  const sellerId = idString(product.sellerId);
+  if (body.buyerId !== undefined && body.buyerId !== buyerId) {
+    throw new AppError(400, "INVALID_REVIEW", "buyerId does not match the authenticated user");
+  }
+  if (body.productId !== undefined && body.productId !== productId) {
+    throw new AppError(400, "INVALID_REVIEW", "productId does not match the route parameter");
+  }
+  if (body.sellerId !== undefined && body.sellerId !== sellerId) {
+    throw new AppError(400, "INVALID_REVIEW", "sellerId does not match the product seller");
+  }
+
+  // Seller cannot review their own product.
+  if (sellerId === idString(req.user.id)) {
     throw new AppError(403, "SELF_REVIEW", "Sellers cannot review their own product");
   }
 
-  // Validate buyer has a successfully paid order for this product
+  // Validate buyer has a successfully paid order for this product.
   const ordersCol = getOrdersCollection();
-  const hasPaidOrder = await ordersCol.findOne({
+  const paidOrder = await ordersCol.findOne({
     buyerId,
     productId: productObjId,
-    sellerId: new ObjectId(idFilter(sellerId)),
-    status: "paid" as const,
+    status: "paid",
   });
 
-  if (!hasPaidOrder) {
+  if (!paidOrder || idString(paidOrder.sellerId) !== sellerId) {
     throw new AppError(
       403,
       "UNAUTHORIZED_REVIEW",
@@ -84,42 +130,51 @@ export async function createReview(req: Request, res: Response): Promise<void> {
     );
   }
 
-  // Check for existing review (one review per buyer per product)
+  // Check for existing review (one review per buyer per product).
   const reviewsCol = getReviewsCollection();
   const existingReview = await reviewsCol.findOne({ buyerId, productId: productObjId });
   if (existingReview) {
     throw new AppError(409, "DUPLICATE_REVIEW", "You have already reviewed this product");
   }
 
-  // Persist review
+  // Persist review.
   await ensureReviewIndexes();
   const now = new Date();
-  const result = await reviewsCol.insertOne({
-    buyerId,
-    sellerId,
-    productId: productObjId,
-    rating,
-    title,
-    content,
-    status: "approved" as ReviewStatus,
-    createdAt: now,
-    updatedAt: now,
-  });
+  try {
+    const result = await reviewsCol.insertOne({
+      buyerId,
+      sellerId,
+      productId: productObjId,
+      rating,
+      title,
+      content,
+      status: "approved",
+      createdAt: now,
+      updatedAt: now,
+    });
 
-  const review: ReviewDoc = {
-    _id: result.insertedId.toString(),
-    buyerId,
-    sellerId,
-    productId: idString(product._id),
-    rating,
-    title,
-    content,
-    status: "approved" as ReviewStatus,
-    createdAt: now,
-    updatedAt: now,
-  };
+    const review: ReviewDoc = {
+      _id: result.insertedId.toString(),
+      buyerId,
+      sellerId,
+      productId: idString(product._id),
+      rating,
+      title,
+      content,
+      status: "approved",
+      createdAt: now,
+      updatedAt: now,
+    };
 
-  res.status(201).json({ review });
+    res.status(201).json({ review });
+  } catch (error) {
+    // Concurrent duplicate submissions can race past the check above;
+    // the unique index {buyerId:1, productId:1} turns this into a 409.
+    if (isDuplicateKeyError(error)) {
+      throw new AppError(409, "DUPLICATE_REVIEW", "You have already reviewed this product");
+    }
+    throw error;
+  }
 }
 
 /** GET /api/buyer/products/:productId/reviews — list product reviews (paginated) */
@@ -129,14 +184,13 @@ export async function listProductReviews(req: Request, res: Response): Promise<v
   }
 
   const productId = (req.params as ProductParams).productId;
-  const page = Number(req.query.page) || 1;
-  const limit = Number(req.query.limit) || 10;
+  const rawPage = Number(req.query.page);
+  const rawLimit = Number(req.query.limit);
+  const page = Number.isInteger(rawPage) && rawPage > 0 ? rawPage : 1;
+  const limit = Number.isInteger(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 100) : 10;
   const skip = (page - 1) * limit;
 
-  const db = getDb();
-  const productObjId = ObjectId.isValid(idFilter(productId))
-    ? new ObjectId(idFilter(productId))
-    : idFilter(productId) as unknown as ObjectId;
+  const productObjId = idFilter(productId);
 
   const reviewsCol = getReviewsCollection();
   const total = await reviewsCol.countDocuments({ productId: productObjId, status: "approved" });
@@ -147,7 +201,7 @@ export async function listProductReviews(req: Request, res: Response): Promise<v
     .limit(limit)
     .toArray();
 
-  const ratings = reviews.map((r: any) => r.rating);
+  const ratings = reviews.map((r) => r.rating);
   const averageRating = calculateAverageRating(ratings);
 
   res.status(200).json({
@@ -166,18 +220,15 @@ export async function getProductRating(req: Request, res: Response): Promise<voi
   }
 
   const productId = (req.params as ProductParams).productId;
-  const db = getDb();
-  const productObjId = ObjectId.isValid(idFilter(productId))
-    ? new ObjectId(idFilter(productId))
-    : idFilter(productId) as unknown as ObjectId;
+  const productObjId = idFilter(productId);
 
   const reviewsCol = getReviewsCollection();
   const reviews = await reviewsCol.find({ productId: productObjId, status: "approved" }).toArray();
 
-  const ratings = reviews.map((r: any) => r.rating);
+  const ratings = reviews.map((r) => r.rating);
   const averageRating = calculateAverageRating(ratings);
   const ratingDistribution: Record<string, number> = {};
-  ratings.forEach((rating: number) => {
+  ratings.forEach((rating) => {
     const key = rating.toString();
     ratingDistribution[key] = (ratingDistribution[key] || 0) + 1;
   });

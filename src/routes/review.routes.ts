@@ -1,10 +1,8 @@
 import { Router } from "express";
-import { z } from "zod";
 
 import { createReview, listProductReviews, getProductRating } from "../controllers/review.controller.js";
 import { verifyToken } from "../middleware/verify-token.js";
-import { verifyNotBlocked } from "../middleware/verify-role.js";
-import { verifyBuyerOnly } from "../middleware/verify-role.js";
+import { verifyBuyerOnly, verifyNotBlocked } from "../middleware/verify-role.js";
 import { asyncHandler } from "../utils/async-handler.js";
 
 export const reviewRouter = Router();
