@@ -1,110 +1,88 @@
-# Phase 9 — Order Management & Reviews Delivery Report
+# Phase 9 - Order Management & Reviews Delivery Report (Server)
 
-**Base commit**: `232b3cce8d6e5732dceaeb64bc80ce8ed13d9855` (feat/phase-9-orders-reviews)  
-**Parent**: `e86cf47` (Phase 9 feature commit)
+Last verified: 2026-12-20
+Repository: `PIXELMART_server`
+Branch: `feat/phase-9-orders-reviews`
+Prior remote tip before cleanup: `e1840470e28f2c5adeb93ec643a287625e1264bc`
+Cleanup commit: `dd74562ba41dd0b3ba3aee2a203f16c1293c05e5`
 
-## Server — Phase 9A: Order Management
+## Status
 
-### Implemented Features
+Phase 9 server work is complete and verified on `feat/phase-9-orders-reviews`.
+No merge to `main`, no deployment, and no Stripe Live Mode changes were made.
+Phase 10 was not started on this branch.
 
-- **`listSellerOrders`** (`GET` `/api/seller/orders`): Lists orders containing the authenticated seller's products. Admins see all orders. Authorization enforced: seller can only see orders for their own products; admin has full access.
+## Implemented API
 
-- **`getSellerOrder`** (`GET` `/api/seller/orders/:id`): Retrieves a specific order. Seller can only view orders containing their product; admin can view any order. Returns 403 if the order does not belong to the seller.
+| Method | Path | Access | Notes |
+| --- | --- | --- | --- |
+| POST | `/api/buyer/orders` | Buyer, not blocked | Creates a pending order. Total is derived from the approved product's `priceCents * quantity`; client-supplied price fields are ignored. Duplicate orders return 409. |
+| GET | `/api/buyer/orders` | Buyer, not blocked | Lists only the authenticated buyer's orders, newest first. |
+| GET | `/api/buyer/orders/:id` | Buyer, not blocked | Only the buyer or the order's seller can read the order; other users receive 403. |
+| GET | `/api/buyer/seller/orders` | Seller or admin, not blocked | Sellers see orders containing their own products; admins see all. |
+| GET | `/api/buyer/seller/orders/:id` | Seller or admin, not blocked | Sellers can only read orders for their own products; admins can read any. |
+| PATCH | `/api/buyer/seller/orders/:id/status` | Seller or admin, not blocked | Sellers can only update fulfillment status on their own orders. `paid`, `failed`, and `expired` are rejected with 400; `pending` and `cancelled` are rejected with 403 for sellers. Payment status is webhook-managed only. |
+| POST | `/api/buyer/checkout/create-session` | Buyer, not blocked | Creates a Stripe Checkout session in TEST MODE. Total is derived from the approved product record. |
+| POST | `/api/buyer/webhook/stripe` | Stripe signature + raw body | Verifies signature, handles idempotency, updates order status for checkout/payment events. |
+| POST | `/api/buyer/products/:productId/reviews` | Buyer, not blocked | Requires a paid order for the product. Rejects self-reviews, spoofed identity fields, unpaid orders, and duplicates (409, including concurrent races). |
+| GET | `/api/buyer/products/:productId/reviews` | Authenticated, not blocked | Paginated approved reviews with average rating, total, and last page. Page/limit are clamped. |
+| GET | `/api/buyer/products/:productId/rating` | Authenticated, not blocked | Returns `averageRating`, `totalReviews`, and `ratingDistribution` for approved reviews. |
 
-- **`updateOrderStatus`** (`PATCH` `/api/seller/orders/:id/status`): Updates order fulfillment status. Permitted statuses: `pending`, `shipped`, `out_for_delivery`, `delivered`, `cancelled`. **Critical**: Sellers cannot change payment status directly — attempting to set a payment-only status (`pending`, `paid`, `failed`, `cancelled`, `expired`) results in a 403 error. Payment status is set by the Stripe webhook only.
+Order route mounting note: `orderRouter` is mounted at `/api/buyer` in `src/app.ts`, so seller order endpoints are under `/api/buyer/seller/orders`. Router-level auth is `verifyToken` + `verifyNotBlocked`; `verifyBuyerOnly` applies per buyer-only route so seller/admin order routes remain reachable.
 
-- **Buyer order routes preserved**: `/api/buyer/orders` and `/api/buyer/orders/:id` remain unchanged with `verifyBuyerOnly` middleware.
+## Cleanup Changes in `dd74562`
 
-- **Authorization matrix**:
-  - Buyer: can only access their own orders (`listBuyerOrders`, `getBuyerOrder`)
-  - Seller: can view orders containing their products (`listSellerOrders`, `getSellerOrder`), can update fulfillment status (`updateOrderStatus`), cannot change payment status
-  - Admin: full order oversight, can view all orders, can update user/status roles
+- Replaced `any` usage in `order.controller.ts`, `review.controller.ts`, and `tests/phase9.integration.test.ts` with explicit MongoDB document/collection types and typed Stripe usage.
+- Removed the unused `z` imports from `order.routes.ts` and `review.routes.ts`.
+- `createOrder` now derives `amountCents` from the approved product's server-side `priceCents` and validated `quantity` (1..100); client-supplied `priceCents` is ignored. Commission remains 10% platform / 90% seller with the existing rounding rule.
+- `createCheckoutSession` also derives amounts from the approved product record, validates the seller, and creates the order/session with the same typed collection.
+- Duplicate order inserts that race past the pre-check are mapped from MongoDB duplicate-key errors to 409.
+- Seller fulfillment status updates now verify the order belongs to the authenticated seller (admins may update any order). Order lookup guards invalid ObjectIds with 404 instead of throwing.
+- Review controller derives the seller from the product, validates any client-supplied `buyerId`/`sellerId`/`productId` against server-derived values, uses the shared duplicate-key helper, and clamps review pagination to 1..100 per page.
+- Stripe client construction is centralized in a typed helper that throws 503 `PAYMENTS_UNAVAILABLE` when `STRIPE_SECRET_KEY` is missing; webhook handling requires `STRIPE_WEBHOOK_SECRET` and a string signature header. `payment_method_types` was removed from the typed Checkout session create call because the installed `stripe@23.4.0` type definitions no longer accept it on `SessionCreateParams`; Checkout uses its default payment methods.
+- `tests/phase9.integration.test.ts` now sets `RATE_LIMIT_MAX=10000` for test headroom (the suite makes more than the default 100 requests/minute).
 
-### Existing Functionality Preserved
+## Phase 9 Integration Tests (`tests/phase9.integration.test.ts`)
 
-- All integration tests pass (56/56, 0 failures)
-- Stripe TEST MODE only — no live payments enabled
-- Webhook signature verification and idempotency unchanged
-- Duplicate order prevention via unique MongoDB index `{buyerId:1, sellerId:1, productId:1}`
-- Cross-user order access prevention in `getBuyerOrder`
+The suite contains 16 passing integration tests covering:
 
-### Test Coverage Notes
+1. Server-derived order totals ignoring client `priceCents`, and commission split.
+2. Seller can list orders containing their own products; seller cannot see another seller's orders via list.
+3. Duplicate order rejection (409).
+4. Invalid fulfillment status rejection (400) and valid owning-seller status update (200).
+5. Seller payment-status protection (400 for payment-only-invalid statuses, 403 for `pending`/`cancelled`).
+6. Unpaid orders cannot authorize reviews (403).
+7. Sellers cannot review their own products via buyer-only review routes (403).
+8. Duplicate review rejection (409), including concurrent submissions resolving to exactly one 201 and one 409.
+9. Review identity spoofing rejected (400).
+10. Cross-account buyer order access rejected (403).
+11. Cross-seller order detail read and fulfillment status update rejected (403).
+12. Rating average rounding and distribution counts across multiple fresh buyers with paid orders.
 
-- **Missing Phase 9 regression tests**: seller order access control, fulfillment status update validation, payment-status-forbidden test
-- These should be added in Phase 13 as mandatory regression tests
+## Verification Results
 
-## Server — Phase 9B: Reviews & Ratings
+| Check | Command | Result |
+| --- | --- | --- |
+| Type-check | `npm run type-check` | Exit 0 |
+| Lint | `npm run lint` | Exit 0; 0 errors, 3 warnings (pre-existing unused eslint-disable directives in phase2/3/4 integration tests) |
+| Tests | `npm test` (`node --import tsx --test tests/*.test.ts`) | 72 passed, 0 failed, 19 suites (Phase 9 suite: 16/16 passed) |
+| Build | `npm run build` (`tsc`) | Exit 0 |
 
-### Implemented Features
+Test environment: Node test runner with `tsx`, `mongodb-memory-server`, Phase 9 HTTP server on `127.0.0.1:4000`.
 
-- **`createReview`** (`POST` `/api/buyer/products/:productId/reviews`):
-  - Only buyers with a **successfully paid order** can authorize a review
-  - Sellers cannot review their own product (403 Self-review error)
-  - Rating validated to range 1–5; title and content required non-empty
-  - One review per buyer per product enforced via unique MongoDB index `{buyerId:1, productId:1}`
-  - Duplicate reviews rejected with 409 Conflict
-  - Client-provided `buyerId`, `sellerId`, `productId` validated against forge attempts
-  - Review stored with status `approved`
+## Git History (Server)
 
-- **`listProductReviews`** (`GET` `/api/buyer/products/:productId/reviews`):
-  - Paginated reviews (page/limit query params)
-  - Only `approved` reviews surface
-  - Returns `averageRating`, `total`, `page`, `lastPage`
+- `e5453d873680fd21aa364f43ef44f62917fdae81` - `feat: add Stripe checkout & payment integration server-side`
+- `e86cf479fc0d62d819867f89e83abbbf9a9ba23b` - `feat: add Phase 9 order management and reviews`
+- `232b3cce8d6e5732dceaeb64bc80ce8ed13d9855` - earlier Phase 9 delivery report
+- `e1840470e28f2c5adeb93ec643a287625e1264bc` - updated Phase 9 delivery report (pre-cleanup remote tip)
+- `dd74562ba41dd0b3ba3aee2a203f16c1293c05e5` - `fix: harden phase 9 order, review, and auth flows`
 
-- **`getProductRating`** (`GET` `/api/buyer/products/:productId/rating`):
-  - Average rating (rounded to 1 decimal place)
-  - Total review count
-  - Rating distribution: `{1: count, 2: count, 3: count, 4: count, 5: count}`
+This delivery report is committed in a docs commit on top of `dd74562`. Local and remote branch tips were verified equal after pushing; the working tree is clean.
 
-### Authorization & Validation
+## Known Limitations
 
-- Only buyers with `status: "paid"` order for the product can review
-- `Unpaid`/`pending`/`failed`/`cancelled`/`expired` orders cannot authorize reviews
-- Seller self-review rejected
-- Blocked accounts cannot perform review operations
-- Server-side validation of rating range and review content
-- No client-provided average ratings or review counts accepted
-
-### Existing Functionality Preserved
-
-- All Phase 2–6 integration tests pass (0 failures)
-- Stripe TEST MODE only — unchanged
-- Order payment models and statuses unchanged
-- Buyer-seller authorization patterns unchanged
-
-### Test Coverage Notes
-
-- **Missing Phase 9 regression tests**: paid-order validation for review, duplicate review prevention test, concurrent review submission safety
-- **E2E tests blocked**: Playwright `npm v12.2.2 @npmcli/package-json` false-positive NUL-byte detection (verified: both `package.json` and `package-lock.json` have zero null bytes — environment incompatibility, not a code defect)
-
-## Client
-
-- Client repository at SHA `652a43669b7a615f1a70710e6268fcd922e726e4` has UI pages implemented for Phase 9:
-  - Buyer order history page at `/buyer/orders`
-  - Buyer order detail page at `/buyer/orders/[id]`
-  - Seller order management page at `/seller/orders`
-  - Seller order detail page at `/seller/orders/[id]`
-  - Product reviews and rating page at `/products/[id]/reviews`
-- Client TypeScript check: passes
-- Client lint: 0 errors, 4 pre-existing warnings (responsive overflow, useEffect deps)
-- Client Next.js production build: passes (Next.js 16.5.3, Turbopack)
-- E2E tests: blocked by pre-existing `npm v12.2.2 @npmcli/package-json` false-positive NUL-byte detection
-
-## Git & Delivery
-
-- **Server commit**: `232b3cce8d6e5732dceaeb64bc80ce8ed13d9855` — 6 files changed (app, controllers, routes, schemas, review controller, review routes)
-- **Client**: UI pages implemented on `feat/phase-9-orders-reviews` branch
-- **Both branches pushed to origin**:
-  - Server: `232b3cce8d6e5732dceaeb64bc80ce8ed13d9855` → `origin/feat/phase-9-orders-reviews`
-  - Client: `652a43669b7a615f1a70710e6268fcd922e726e4` → `origin/feat/phase-9-orders-reviews`
-- **Local/remote HEAD equality**: verified for both repositories
-- **Working trees**: clean for both repositories
-- **Phase 9 Delivery Report**: committed in both repositories
-
-## Stop Conditions — All Met
-
-- ✅ No main merges, no deployments
-- ✅ No Phase 10 initiation
-- ✅ Repositories kept separate
-- ✅ Stripe TEST MODE only — never live payments
-- ✅ Delivery reports committed in both repositories
+- Stripe integration remains TEST MODE only. Checkout session creation was type-checked and built, but not exercised end-to-end against Stripe because no live/test keys are used in automated tests.
+- The webhook endpoint is implemented with raw-body guard, signature verification, and idempotency; automated tests do not cover signed Stripe webhook delivery.
+- `createCheckoutSession` creates/updates its own order record and rejects an existing buyer+seller+product order with 409, matching the earlier order flow; the client checkout page was not reworked on this branch.
+- No main merge, deployment, Stripe Live Mode, or Phase 10 work was performed here.
