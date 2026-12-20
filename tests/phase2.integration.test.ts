@@ -107,6 +107,7 @@ describe("Phase 2 database foundation", () => {
       "account",
       "categories",
       "files",
+      "orders",
       "products",
       "seller_applications",
       "session",
