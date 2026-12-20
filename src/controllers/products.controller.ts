@@ -114,7 +114,46 @@ async function loadSellersById(
   );
 }
 
-async function hydrateProducts(docs: ProductDoc[], includeSellerFields: boolean) {
+export interface PublicProductDto {
+  id: string;
+  title: string;
+  slug: string;
+  summary: string;
+  description: string;
+  whatsIncluded: string[];
+  category: { id: string; name: string; slug: string } | null;
+  tags: string[];
+  priceCents: number;
+  currency: "usd";
+  seller: { id: string; name: string; storeName: string } | null;
+  status: ProductStatus;
+  fileInfo: { mimeType: string; sizeBytes: number } | null;
+  hasPreviewImage: boolean;
+  previewUrl: string | null;
+  ratingAvg: number;
+  ratingCount: number;
+  salesCount: number;
+  publishedAt: Date | null;
+  createdAt: Date | string;
+  updatedAt: Date | string;
+}
+
+export interface SellerProductDto extends PublicProductDto {
+  fileId: string;
+  previewFileId: string | null;
+  sellerPreviewUrl: string | null;
+  file: { id: string; originalName: string; mimeType: string; sizeBytes: number } | null;
+  moderationReason: string | null;
+  moderatedBy: string | null;
+  moderatedAt: Date | null;
+}
+
+export async function hydrateProducts(docs: ProductDoc[], includeSellerFields: false): Promise<PublicProductDto[]>;
+export async function hydrateProducts(docs: ProductDoc[], includeSellerFields: true): Promise<SellerProductDto[]>;
+export async function hydrateProducts(
+  docs: ProductDoc[],
+  includeSellerFields: boolean,
+): Promise<Array<PublicProductDto | SellerProductDto>> {
   const categoryIds = docs.map((d) => idString(d.categoryId));
   const fileIds = docs.map((d) => idString(d.fileId));
   const sellerIds = docs.map((d) => idString(d.sellerId));
@@ -125,14 +164,14 @@ async function hydrateProducts(docs: ProductDoc[], includeSellerFields: boolean)
     loadSellersById(sellerIds),
   ]);
 
-  return docs.map((doc) => {
+  return docs.map((doc): PublicProductDto | SellerProductDto => {
     const id = idString(doc._id);
     const category = categories.get(idString(doc.categoryId)) ?? null;
     const file = files.get(idString(doc.fileId)) ?? null;
     const seller = sellers.get(idString(doc.sellerId)) ?? null;
     const hasPreviewImage = Boolean(doc.previewFileId);
 
-    const publicDto = {
+    const publicDto: PublicProductDto = {
       id,
       title: doc.title,
       slug: doc.slug,

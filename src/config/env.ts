@@ -53,6 +53,28 @@ const envSchema = z
     STORAGE_S3_ENDPOINT: z.string().url().optional(),
     AWS_ACCESS_KEY_ID: z.string().min(1).optional(),
     AWS_SECRET_ACCESS_KEY: z.string().min(1).optional(),
+
+    // Phase 10: server-only AI recommendation provider configuration.
+    // AI is opt-in and degrades gracefully to deterministic ranking whenever it
+    // is disabled, unconfigured, or fails. Secrets are never exposed to clients.
+    AI_ENABLED: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((value) => value === "true"),
+    AI_PROVIDER: z.enum(["groq", "none"]).default("groq"),
+    AI_API_KEY: z
+      .string()
+      .trim()
+      .optional()
+      .transform((value) => (value && value.length > 0 ? value : undefined)),
+    AI_MODEL: z.string().trim().min(1).max(120).default("openai/gpt-oss-20b"),
+    AI_BASE_URL: z.string().url().default("https://api.groq.com/openai/v1"),
+    AI_TIMEOUT_MS: z.coerce.number().int().min(250).max(15000).default(4000),
+    AI_MAX_CANDIDATES: z.coerce.number().int().min(5).max(40).default(20),
+    AI_MAX_OUTPUT_TOKENS: z.coerce.number().int().min(100).max(1000).default(400),
+    RECOMMENDATION_CACHE_TTL_MS: z.coerce.number().int().positive().max(600000).default(60000),
+    RECOMMENDATION_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60000),
+    RECOMMENDATION_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(120),
   })
   .superRefine((data, ctx) => {
     if (data.STORAGE_PROVIDER === "s3") {

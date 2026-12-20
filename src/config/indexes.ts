@@ -72,5 +72,24 @@ export async function ensureIndexes(db: Db): Promise<void> {
     { key: { productId: 1 }, name: "wishlist_product" },
   ]);
 
+  // Phase 10 recommendation indexes (additive; distinct key patterns from the
+  // lazily created order indexes in order.controller.ts).
+  await db.collection("products").createIndexes([
+    // Related/similar candidate retrieval by shared tags (multikey).
+    { key: { status: 1, tags: 1 }, name: "product_status_tags" },
+    // Trending, cold-start, and category candidate ordering by genuine signals.
+    {
+      key: { status: 1, salesCount: -1, ratingAvg: -1, ratingCount: -1, publishedAt: -1, createdAt: -1 },
+      name: "product_status_popularity",
+    },
+  ]);
+
+  await db.collection("orders").createIndexes([
+    // Personalized purchase signals for one buyer, newest first.
+    { key: { buyerId: 1, status: 1, createdAt: -1 }, name: "order_buyer_status_created" },
+    // Trending / paid-order counts grouped by product, limited to paid-like statuses.
+    { key: { productId: 1, status: 1 }, name: "order_product_status" },
+  ]);
+
   logger.info("database indexes ensured");
 }

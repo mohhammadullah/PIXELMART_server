@@ -4,6 +4,8 @@ process.env.MONGO_TRANSACTIONS = "false";
 process.env.MONGODB_DB = "pixelmart";
 // Raise the API rate limit for parallel Playwright E2E workers sharing localhost.
 process.env.RATE_LIMIT_MAX = process.env.RATE_LIMIT_MAX ?? "10000";
+process.env.RECOMMENDATION_RATE_LIMIT_MAX =
+  process.env.RECOMMENDATION_RATE_LIMIT_MAX ?? "10000";
 
 import { MongoMemoryServer } from "mongodb-memory-server";
 import { createServer } from "node:http";
