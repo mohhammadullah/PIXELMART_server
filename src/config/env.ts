@@ -44,6 +44,12 @@ const envSchema = z
     // cloud hosts (e.g. Render) have ephemeral local filesystems. Production
     // must use a durable object-storage provider.
     STORAGE_PROVIDER: z.enum(["local", "s3"]).default("local"),
+    // Free cloud plans have no durable disk. Opting in explicitly acknowledges
+    // that local uploads are ephemeral and disappear on redeploy/restart.
+    ALLOW_EPHEMERAL_STORAGE_IN_PRODUCTION: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((value) => value === "true"),
     STORAGE_LOCAL_DIR: z.string().min(1).default("var/uploads"),
     STORAGE_SIGN_TTL_SECONDS: z.coerce.number().int().positive().max(3600).default(300),
     // Reserved for the durable S3/R2-compatible provider (not implemented in
@@ -75,6 +81,11 @@ const envSchema = z
     RECOMMENDATION_CACHE_TTL_MS: z.coerce.number().int().positive().max(600000).default(60000),
     RECOMMENDATION_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60000),
     RECOMMENDATION_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(120),
+
+    // Phase 11: analytics response cache (milliseconds; 0 disables).
+    // Short-lived, scoped per role + authenticated user + query. Always disabled
+    // under NODE_ENV=test so automated assertions see freshly persisted data.
+    ANALYTICS_CACHE_TTL_MS: z.coerce.number().int().min(0).max(300000).default(10000),
   })
   .superRefine((data, ctx) => {
     if (data.STORAGE_PROVIDER === "s3") {
@@ -91,12 +102,12 @@ const envSchema = z
     if (data.NODE_ENV !== "production") return;
     // Fail fast instead of silently writing uploads to ephemeral disk in
     // production: local storage is development/test only.
-    if (data.STORAGE_PROVIDER !== "s3") {
+    if (data.STORAGE_PROVIDER !== "s3" && !data.ALLOW_EPHEMERAL_STORAGE_IN_PRODUCTION) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ["STORAGE_PROVIDER"],
         message:
-          "STORAGE_PROVIDER must be 's3' (durable private object storage) in production; local disk is ephemeral on cloud hosts",
+          "STORAGE_PROVIDER must be 's3' (durable private object storage) in production, or set ALLOW_EPHEMERAL_STORAGE_IN_PRODUCTION=true to acknowledge ephemeral local disk",
       });
     }
     if (!process.env.BETTER_AUTH_SECRET) {

@@ -4,6 +4,7 @@ import { toNodeHandler } from "better-auth/node";
 import { getAuth } from "./config/auth.js";
 import { logger } from "./config/logger.js";
 import { sessionToken } from "./controllers/auth.controller.js";
+import { stripeWebhook } from "./controllers/order.controller.js";
 import { errorHandler, notFoundHandler } from "./middleware/error-handler.js";
 import { requestContext } from "./middleware/request-context.js";
 import { requestLogger } from "./middleware/request-logger.js";
@@ -35,6 +36,15 @@ export function createApp(): Express {
   app.use(requestContext);
   app.use(securityHeaders);
   app.use(corsPolicy);
+
+  // Stripe calls this endpoint without a PixelMart session, and signature
+  // verification needs the exact raw bytes. Mount it before express.json()
+  // and before the authenticated order router.
+  app.post(
+    "/api/buyer/webhook/stripe",
+    express.raw({ type: "application/json" }),
+    asyncHandler(stripeWebhook),
+  );
 
   // Mounted before the Better Auth catch-all and before express.json().
   app.get("/api/auth/session-token", asyncHandler(sessionToken));

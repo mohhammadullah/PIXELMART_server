@@ -1,9 +1,8 @@
 import { Router } from "express";
 
-import { createCheckoutSession, listBuyerOrders, getBuyerOrder, listSellerOrders, getSellerOrder, updateOrderStatus, stripeWebhook, createOrder } from "../controllers/order.controller.js";
+import { createCheckoutSession, listBuyerOrders, getBuyerOrder, listSellerOrders, getSellerOrder, updateOrderStatus, createOrder } from "../controllers/order.controller.js";
 import { verifyToken } from "../middleware/verify-token.js";
 import { verifyBuyerOnly, verifyNotBlocked } from "../middleware/verify-role.js";
-import { rawBodyGuard } from "../middleware/security.js";
 import { asyncHandler } from "../utils/async-handler.js";
 
 const orderRouter = Router();
@@ -64,11 +63,7 @@ orderRouter.post(
   asyncHandler(createCheckoutSession),
 );
 
-/** POST /api/buyer/webhook/stripe — Stripe webhook endpoint (buyer only) */
-orderRouter.post(
-  "/webhook/stripe",
-  rawBodyGuard,
-  asyncHandler(stripeWebhook),
-);
+// The Stripe webhook is mounted separately in app.ts: it must stay outside
+// this router's authentication middleware and receive an unparsed raw body.
 
 export { orderRouter };
