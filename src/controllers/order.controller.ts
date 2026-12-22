@@ -431,7 +431,25 @@ export async function getSellerOrder(req: Request, res: Response): Promise<void>
     throw new AppError(403, "ACCESS_DENIED", "This order does not contain your product");
   }
 
-  res.status(200).json({ order });
+  const db = getDb();
+  const [product, buyer] = await Promise.all([
+    toObjectId(idString(order.productId))
+      ? db.collection("products").findOne({ _id: toObjectId(idString(order.productId)) } as unknown as Filter<Record<string, unknown>>, { projection: { title: 1, slug: 1 } })
+      : Promise.resolve(null),
+    toObjectId(idString(order.buyerId))
+      ? db.collection("user").findOne({ _id: toObjectId(idString(order.buyerId)) } as unknown as Filter<Record<string, unknown>>, { projection: { name: 1, email: 1 } })
+      : Promise.resolve(null),
+  ]);
+
+  const p = product as Record<string, unknown> | null;
+  const b = buyer as Record<string, unknown> | null;
+  const enriched = {
+    ...order,
+    product: p ? { title: typeof p.title === "string" ? p.title : "Product", slug: typeof p.slug === "string" ? p.slug : "" } : undefined,
+    buyer: b ? { name: typeof b.name === "string" ? b.name : "Buyer", email: typeof b.email === "string" ? b.email : "" } : undefined,
+  };
+
+  res.status(200).json({ order: enriched });
 }
 
 /** PATCH /api/seller/orders/:id/status — update order fulfillment status (seller/admin only) */
