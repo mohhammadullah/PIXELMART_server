@@ -19,6 +19,7 @@ import { sellerApplicationsRouter, adminSellerApplicationsRouter } from "./route
 import { sellerProductsRouter } from "./routes/seller-products.routes.js";
 import { orderRouter } from "./routes/order.routes.js";
 import { recommendationRouter } from "./routes/recommendation.routes.js";
+import { assistantRouter } from "./routes/assistant.routes.js";
 import { reviewRouter } from "./routes/review.routes.js";
 import {
   adminAnalyticsRouter,
@@ -65,6 +66,7 @@ export function createApp(): Express {
   app.use("/health", healthRouter);
   app.use("/api", publicCatalogRouter);
   app.use("/api/recommendations", recommendationRouter);
+  app.use("/api/assistant", assistantRouter);
   app.use("/api", protectedRouter);
   app.use("/api", sellerApplicationsRouter);
   app.use("/api/buyer", buyerRouter);

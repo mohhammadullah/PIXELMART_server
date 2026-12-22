@@ -89,7 +89,8 @@ const rankingSchema = z.object({
   rankedIds: z.array(z.string().min(1).max(64)).max(100),
 });
 
-export interface GroqProviderOptions {
+export interface OpenAiCompatibleProviderOptions {
+  providerName: string;
   apiKey: string;
   model: string;
   baseUrl: string;
@@ -98,17 +99,18 @@ export interface GroqProviderOptions {
 }
 
 /**
- * OpenAI-compatible Groq chat-completions adapter with JSON mode, strict
- * timeout handling, strict response validation, and sanitized errors.
+ * OpenAI-compatible chat-completions adapter (Groq, Google Gemini OpenAI
+ * endpoint, etc.) with JSON mode, strict timeout handling, strict response
+ * validation, and sanitized errors.
  */
-export function createGroqRecommendationProvider(
-  options: GroqProviderOptions,
+export function createOpenAiCompatibleRecommendationProvider(
+  options: OpenAiCompatibleProviderOptions,
 ): RecommendationRankingProvider {
   const endpoint = `${options.baseUrl.replace(/\/+$/, "")}/chat/completions`;
 
   return {
-    name: "groq",
-    cacheKey: `groq:${options.model}`,
+    name: options.providerName,
+    cacheKey: `${options.providerName}:${options.model}`,
     async rankCandidates(input: AiRankingInput): Promise<string[]> {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), options.timeoutMs);
@@ -193,19 +195,49 @@ export function createGroqRecommendationProvider(
 let configuredProvider: RecommendationRankingProvider | null | undefined;
 let providerOverride: RecommendationRankingProvider | null | undefined;
 
+/** Backward-compatible alias. */
+export const createGroqRecommendationProvider = (
+  options: Omit<OpenAiCompatibleProviderOptions, "providerName">,
+): RecommendationRankingProvider =>
+  createOpenAiCompatibleRecommendationProvider({ ...options, providerName: "groq" });
+
 /**
  * Returns the env-configured provider, or null when AI is disabled,
  * misconfigured, or missing a server-only API key.
  */
 export function getConfiguredRecommendationProvider(): RecommendationRankingProvider | null {
-  if (!env.AI_ENABLED || env.AI_PROVIDER !== "groq" || !env.AI_API_KEY) {
+  if (!env.AI_ENABLED || env.AI_PROVIDER === "none" || !env.AI_API_KEY) {
     return null;
   }
+
+  const providerName = env.AI_PROVIDER;
+  const defaults =
+    providerName === "google"
+      ? {
+          // Gemini 3.5 Flash-Lite: stable, fast, free-tier friendly (OpenAI-compatible endpoint).
+          model: "gemini-3.5-flash-lite",
+          baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+        }
+      : {
+          model: "openai/gpt-oss-20b",
+          baseUrl: "https://api.groq.com/openai/v1",
+        };
+
+  // Use explicit env values when they differ from schema defaults; otherwise
+  // pick provider-appropriate defaults so switching provider is ergonomic.
+  const model =
+    process.env.AI_MODEL && process.env.AI_MODEL.trim().length > 0 ? env.AI_MODEL : defaults.model;
+  const baseUrl =
+    process.env.AI_BASE_URL && process.env.AI_BASE_URL.trim().length > 0
+      ? env.AI_BASE_URL
+      : defaults.baseUrl;
+
   if (configuredProvider === undefined) {
-    configuredProvider = createGroqRecommendationProvider({
+    configuredProvider = createOpenAiCompatibleRecommendationProvider({
+      providerName,
       apiKey: env.AI_API_KEY,
-      model: env.AI_MODEL,
-      baseUrl: env.AI_BASE_URL,
+      model,
+      baseUrl,
       timeoutMs: env.AI_TIMEOUT_MS,
       maxOutputTokens: env.AI_MAX_OUTPUT_TOKENS,
     });

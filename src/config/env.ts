@@ -67,7 +67,7 @@ const envSchema = z
       .enum(["true", "false"])
       .default("false")
       .transform((value) => value === "true"),
-    AI_PROVIDER: z.enum(["groq", "none"]).default("groq"),
+    AI_PROVIDER: z.enum(["groq", "google", "none"]).default("groq"),
     AI_API_KEY: z
       .string()
       .trim()
