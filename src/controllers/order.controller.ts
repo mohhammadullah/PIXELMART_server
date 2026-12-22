@@ -378,7 +378,30 @@ export async function listSellerOrders(req: Request, res: Response): Promise<voi
     .sort({ createdAt: -1 })
     .toArray();
 
-  res.status(200).json({ orders });
+  const productIds = [...new Set(orders.map((o) => idString(o.productId)).filter(Boolean))];
+  const buyerIds = [...new Set(orders.map((o) => idString(o.buyerId)).filter(Boolean))];
+  const productObjectIds = productIds.map((id) => toObjectId(id)).filter((v): v is ObjectId => Boolean(v));
+  const buyerObjectIds = buyerIds.map((id) => toObjectId(id)).filter((v): v is ObjectId => Boolean(v));
+
+  const [products, buyers] = await Promise.all([
+    productObjectIds.length > 0
+      ? db.collection("products").find({ _id: { $in: productObjectIds } } as Filter<Record<string, unknown>>).project({ title: 1, slug: 1 }).toArray()
+      : Promise.resolve([]),
+    buyerObjectIds.length > 0
+      ? db.collection("user").find({ _id: { $in: buyerObjectIds } } as unknown as Filter<Record<string, unknown>>).project({ name: 1, email: 1 }).toArray()
+      : Promise.resolve([]),
+  ]);
+
+  const productMap = new Map(products.map((p) => [idString(p._id), { title: typeof (p as {title?:unknown}).title === "string" ? (p as {title:string}).title : "Product", slug: typeof (p as {slug?:unknown}).slug === "string" ? (p as {slug:string}).slug : "" }]));
+  const buyerMap = new Map(buyers.map((b) => [idString((b as {_id?:unknown})._id), { name: typeof (b as {name?:unknown}).name === "string" ? (b as {name:string}).name : "Buyer", email: typeof (b as {email?:unknown}).email === "string" ? (b as {email:string}).email : "" }]));
+
+  const enriched = orders.map((o) => ({
+    ...o,
+    product: productMap.get(idString(o.productId)) ?? undefined,
+    buyer: buyerMap.get(idString(o.buyerId)) ?? undefined,
+  }));
+
+  res.status(200).json({ orders: enriched, total: enriched.length, page: 1, lastPage: 1 });
 }
 
 /** GET /api/seller/orders/:id — get a specific order (seller can view order if it contains their product) */
