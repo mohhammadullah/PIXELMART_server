@@ -199,7 +199,7 @@ export async function createCheckoutSession(req: Request, res: Response): Promis
   const amountCents = product.priceCents * quantity;
   const { commissionCents, sellerShareCents } = splitCommission(amountCents);
 
-  // Persist order record.
+  // Persist order record (or reuse an existing pending order for retry/return-to-checkout).
   await ensureOrderIndexes();
   const col = getOrdersCollection();
   const existing = await col.findOne({
@@ -207,30 +207,50 @@ export async function createCheckoutSession(req: Request, res: Response): Promis
     sellerId,
     productId: productObjectId,
   });
-  if (existing) {
-    throw new AppError(409, "DUPLICATE_ORDER", "This order has already been created");
-  }
 
-  const now = new Date();
   let insertedId: ObjectId;
-  try {
-    const result = await col.insertOne({
-      buyerId,
-      sellerId,
-      productId: productObjectId,
-      amountCents,
-      commissionCents,
-      sellerShareCents,
-      status: "pending",
-      createdAt: now,
-      updatedAt: now,
-    });
-    insertedId = result.insertedId;
-  } catch (error) {
-    if (isDuplicateKeyError(error)) {
+  let orderAmountCents = amountCents;
+  let orderCommissionCents = commissionCents;
+  let orderSellerShareCents = sellerShareCents;
+  const now = new Date();
+
+  if (existing) {
+    if (existing.status !== "pending") {
       throw new AppError(409, "DUPLICATE_ORDER", "This order has already been created");
     }
-    throw error;
+    insertedId = existing._id as ObjectId;
+    orderAmountCents = typeof existing.amountCents === "number" ? existing.amountCents : amountCents;
+    orderCommissionCents = typeof existing.commissionCents === "number" ? existing.commissionCents : commissionCents;
+    orderSellerShareCents = typeof existing.sellerShareCents === "number" ? existing.sellerShareCents : sellerShareCents;
+  } else {
+    try {
+      const result = await col.insertOne({
+        buyerId,
+        sellerId,
+        productId: productObjectId,
+        amountCents,
+        commissionCents,
+        sellerShareCents,
+        status: "pending",
+        createdAt: now,
+        updatedAt: now,
+      });
+      insertedId = result.insertedId;
+    } catch (error) {
+      if (isDuplicateKeyError(error)) {
+        const raced = await col.findOne({ buyerId, sellerId, productId: productObjectId });
+        if (raced && raced.status === "pending") {
+          insertedId = raced._id as ObjectId;
+          orderAmountCents = typeof raced.amountCents === "number" ? raced.amountCents : amountCents;
+          orderCommissionCents = typeof raced.commissionCents === "number" ? raced.commissionCents : commissionCents;
+          orderSellerShareCents = typeof raced.sellerShareCents === "number" ? raced.sellerShareCents : sellerShareCents;
+        } else {
+          throw new AppError(409, "DUPLICATE_ORDER", "This order has already been created");
+        }
+      } else {
+        throw error;
+      }
+    }
   }
 
   const orderId = idString(insertedId);
@@ -246,14 +266,14 @@ export async function createCheckoutSession(req: Request, res: Response): Promis
             name: product.title,
             description: product.summary,
           },
-          unit_amount: amountCents,
+          unit_amount: orderAmountCents,
         },
         quantity: 1,
       },
     ],
     mode: "payment",
-    success_url: `${process.env.CLIENT_URL ?? "http://localhost:3000"}/checkout/success?session_id={CHECKOUT_SESSION_ID}`,
-    cancel_url: `${process.env.CLIENT_URL ?? "http://localhost:3000"}/checkout/cancel`,
+    success_url: `${process.env.CLIENT_URL ?? "http://localhost:3000"}/checkout?session_id={CHECKOUT_SESSION_ID}&status=payment_success`,
+    cancel_url: `${process.env.CLIENT_URL ?? "http://localhost:3000"}/checkout?session_id={CHECKOUT_SESSION_ID}&status=cancelled`,
     client_reference_id: buyerId,
     metadata: {
       buyerId,
@@ -266,7 +286,7 @@ export async function createCheckoutSession(req: Request, res: Response): Promis
   // Update order with Stripe session ID.
   await col.updateOne(
     { _id: insertedId },
-    { $set: { stripeCheckoutSessionId: session.id, status: "pending" } },
+    { $set: { stripeCheckoutSessionId: session.id, status: "pending", updatedAt: new Date() } },
   );
 
   const order: OrderDoc = {
@@ -274,9 +294,9 @@ export async function createCheckoutSession(req: Request, res: Response): Promis
     buyerId,
     sellerId,
     productId: idString(product._id),
-    amountCents,
-    commissionCents,
-    sellerShareCents,
+    amountCents: orderAmountCents,
+    commissionCents: orderCommissionCents,
+    sellerShareCents: orderSellerShareCents,
     status: "pending",
     createdAt: now,
     updatedAt: now,
