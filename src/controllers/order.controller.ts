@@ -42,9 +42,7 @@ function getStripe(): Stripe {
   if (!secretKey) {
     throw new AppError(503, "PAYMENTS_UNAVAILABLE", "Stripe is not configured");
   }
-  return new Stripe(secretKey, {
-    apiVersion: "2024-09-30" as Stripe.LatestApiVersion,
-  });
+  return new Stripe(secretKey);
 }
 
 async function ensureOrderIndexes(): Promise<void> {
