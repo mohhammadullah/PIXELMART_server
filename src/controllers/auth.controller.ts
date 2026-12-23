@@ -31,6 +31,7 @@ export async function sessionToken(req: Request, res: Response): Promise<void> {
     email: string;
     role?: string;
     status?: string;
+    image?: string | null;
   };
 
   const token = await issueAccessToken(user.id, session.session.id);
@@ -42,6 +43,7 @@ export async function sessionToken(req: Request, res: Response): Promise<void> {
       email: user.email,
       role: user.role ?? "buyer",
       status: user.status ?? "active",
+      image: user.image ?? null,
     },
   });
 }
