@@ -345,9 +345,17 @@ export async function listPublicProducts(req: Request, res: Response): Promise<v
   let resolvedCategory: { id: string; name: string; slug: string; description: string } | null = null;
 
   if (category) {
-    const catDoc = await db
+    const normalized = category.trim();
+    let catDoc = await db
       .collection<CategoryDoc>("categories")
-      .findOne(ObjectId.isValid(category) ? { _id: idFilter(category) } : { slug: category });
+      .findOne(ObjectId.isValid(normalized) ? { _id: idFilter(normalized) } : { slug: normalized.toLowerCase() });
+    if (!catDoc && normalized.length > 0 && !ObjectId.isValid(normalized)) {
+      // Fallback: tolerate legacy/name-based links (case-insensitive exact name match).
+      const escaped = normalized.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      catDoc = await db
+        .collection<CategoryDoc>("categories")
+        .findOne({ name: { $regex: `^${escaped}$`, $options: "i" } });
+    }
     if (!catDoc) {
       res.status(200).json({ products: [], total: 0, page: p, limit: l, category: null });
       return;
