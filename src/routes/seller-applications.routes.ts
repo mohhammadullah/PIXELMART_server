@@ -9,7 +9,8 @@ import {
   getSellerApplication,
   decideSellerApplication,
 } from "../controllers/sellers.controller.js";
-import { verifyBuyer } from "../middleware/verify-role.js";
+import { verifyAdmin, verifyBuyer, verifyNotBlocked } from "../middleware/verify-role.js";
+import { verifyToken } from "../middleware/verify-token.js";
 import { validate, commonSchemas } from "../middleware/validate.js";
 
 /**
@@ -52,9 +53,13 @@ sellerApplicationsRouter.patch(
 );
 
 /**
- * Routes mounted under /api/admin (after adminRouter's verifyToken + verifyNotBlocked + verifyAdmin).
+ * Routes mounted under /api/admin. Self-protected (defense in depth).
  */
 export const adminSellerApplicationsRouter = Router();
+
+adminSellerApplicationsRouter.use(verifyToken);
+adminSellerApplicationsRouter.use(verifyNotBlocked);
+adminSellerApplicationsRouter.use(verifyAdmin);
 
 adminSellerApplicationsRouter.get(
   "/seller-applications",

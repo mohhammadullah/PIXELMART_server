@@ -1,7 +1,7 @@
 import type { Request, Response } from "express";
 import { ObjectId, type Filter } from "mongodb";
 
-import { getDb, idFilter, idString } from "../config/db.js";
+import { getDb, idString } from "../config/db.js";
 import { AppError } from "../errors/app-error.js";
 
 type OrderRow = {
