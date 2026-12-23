@@ -101,10 +101,12 @@ export async function getSellerFilePreview(req: Request, res: Response): Promise
   res.setHeader("Content-Type", fileDoc.mimeType);
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Cache-Control", "private, max-age=300");
+  // Allow the separate frontend origin to embed owner/admin-gated preview images.
+  res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
   res.status(200).send(buffer);
 }
 
-/** GET /api/products/:id/preview — public preview image ONLY for approved products. */
+/** GET /api/products/:id/preview - public preview image ONLY for approved products. */
 export async function getPublicProductPreview(req: Request, res: Response): Promise<void> {
   const { id } = req.params as { id: string };
   const db = getDb();
@@ -129,5 +131,7 @@ export async function getPublicProductPreview(req: Request, res: Response): Prom
   res.setHeader("Content-Type", fileDoc.mimeType);
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Cache-Control", "public, max-age=300");
+  // Allow the frontend origin to render approved public product previews.
+  res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
   res.status(200).send(buffer);
 }
