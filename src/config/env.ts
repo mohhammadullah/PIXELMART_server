@@ -52,11 +52,14 @@ const envSchema = z
       .transform((value) => value === "true"),
     STORAGE_LOCAL_DIR: z.string().min(1).default("var/uploads"),
     STORAGE_SIGN_TTL_SECONDS: z.coerce.number().int().positive().max(3600).default(300),
-    // Reserved for the durable S3/R2-compatible provider (not implemented in
-    // this build). Required whenever STORAGE_PROVIDER=s3.
+    // Durable S3/R2-compatible private object storage. Required when STORAGE_PROVIDER=s3.
     STORAGE_S3_BUCKET: z.string().min(1).optional(),
     STORAGE_S3_REGION: z.string().min(1).optional(),
     STORAGE_S3_ENDPOINT: z.string().url().optional(),
+    STORAGE_S3_FORCE_PATH_STYLE: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((value) => value === "true"),
     AWS_ACCESS_KEY_ID: z.string().min(1).optional(),
     AWS_SECRET_ACCESS_KEY: z.string().min(1).optional(),
 

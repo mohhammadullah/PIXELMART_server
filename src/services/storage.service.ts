@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 
 import { env } from "../config/env.js";
 import { AppError } from "../errors/app-error.js";
@@ -75,6 +76,81 @@ function resolveSafeLocalPath(storageKey: string): string {
   return target;
 }
 
+function validateStorageKey(storageKey: string): void {
+  if (
+    !storageKey ||
+    storageKey.includes("..") ||
+    path.isAbsolute(storageKey) ||
+    !/^(asset|preview)\/[A-Za-z0-9-]+\.[a-z0-9]+$/.test(storageKey)
+  ) {
+    throw new AppError(400, "INVALID_STORAGE_KEY", "Invalid storage key");
+  }
+}
+
+function getS3Config(): { bucket: string; region: string; endpoint?: string; accessKeyId: string; secretAccessKey: string; forcePathStyle: boolean } {
+  const cfg = env as unknown as Record<string, unknown>;
+  const pick = (k: string) => {
+    const v = process.env[k];
+    if (typeof v === "string" && v.length > 0) return v;
+    const c = cfg[k];
+    return typeof c === "string" ? c : "";
+  };
+  const bucket = pick("STORAGE_S3_BUCKET");
+  const region = pick("STORAGE_S3_REGION");
+  const endpointRaw = pick("STORAGE_S3_ENDPOINT");
+  const accessKeyId = pick("AWS_ACCESS_KEY_ID");
+  const secretAccessKey = pick("AWS_SECRET_ACCESS_KEY");
+  const forcePathStyle = process.env.STORAGE_S3_FORCE_PATH_STYLE === "true" || cfg.STORAGE_S3_FORCE_PATH_STYLE === true;
+  if (!bucket || !region || !accessKeyId || !secretAccessKey) {
+    throw new AppError(503, "STORAGE_NOT_CONFIGURED", "Durable object storage is not configured");
+  }
+  return endpointRaw
+    ? { bucket, region, endpoint: endpointRaw, accessKeyId, secretAccessKey, forcePathStyle }
+    : { bucket, region, accessKeyId, secretAccessKey, forcePathStyle };
+}
+
+type S3Sender = { send: (cmd: unknown) => Promise<unknown> };
+let s3Client: S3Sender | null = null;
+function getS3Client(): { client: S3Sender; bucket: string } {
+  const cfg = getS3Config();
+  if (!s3Client) {
+    s3Client = new S3Client({
+      region: cfg.region,
+      ...(cfg.endpoint ? { endpoint: cfg.endpoint } : {}),
+      forcePathStyle: cfg.forcePathStyle,
+      credentials: { accessKeyId: cfg.accessKeyId, secretAccessKey: cfg.secretAccessKey },
+    }) as unknown as S3Sender;
+  }
+  return { client: s3Client, bucket: cfg.bucket };
+}
+
+export function _resetS3ClientForTests(): void {
+  s3Client = null;
+}
+export function _setS3ClientForTests(client: S3Sender | null): void {
+  s3Client = client;
+}
+
+async function bodyToBuffer(body: unknown): Promise<Buffer> {
+  if (!body) throw new AppError(404, "FILE_NOT_FOUND", "Stored file could not be located");
+  const b = body as { transformToByteArray?: () => Promise<Uint8Array>; on?: (ev: string, cb: (...args: unknown[]) => void) => void };
+  if (typeof b.transformToByteArray === "function") {
+    const arr = await b.transformToByteArray();
+    return Buffer.from(arr);
+  }
+  // Node readable stream fallback
+  if (typeof b.on === "function") {
+    const chunks: Buffer[] = [];
+    await new Promise<void>((resolve, reject) => {
+      (b as NodeJS.ReadableStream).on("data", (c: Buffer) => chunks.push(Buffer.from(c)));
+      (b as NodeJS.ReadableStream).on("end", () => resolve());
+      (b as NodeJS.ReadableStream).on("error", (e) => reject(e));
+    });
+    return Buffer.concat(chunks);
+  }
+  throw new AppError(404, "FILE_NOT_FOUND", "Stored file could not be located");
+}
+
 export function validateUploadedFile(input: {
   purpose: FilePurpose;
   originalName: string;
@@ -136,14 +212,6 @@ export async function savePrivateFile(input: {
   sizeBytes: number;
   checksumSha256: string;
 }> {
-  if (env.STORAGE_PROVIDER === "s3") {
-    throw new AppError(
-      503,
-      "STORAGE_NOT_IMPLEMENTED",
-      "Durable S3/R2 storage provider is not implemented in this build",
-    );
-  }
-
   const { safeName, ext, normalizedMime } = validateUploadedFile({
     purpose: input.purpose,
     originalName: input.originalName,
@@ -152,12 +220,37 @@ export async function savePrivateFile(input: {
   });
 
   const storageKey = `${input.purpose}/${randomUUID()}${ext}`;
-  const targetPath = resolveSafeLocalPath(storageKey);
+  const checksumSha256 = createHash("sha256").update(input.bytes).digest("hex");
 
+  const provider = (process.env.STORAGE_PROVIDER === 's3' || process.env.STORAGE_PROVIDER === 'local') ? process.env.STORAGE_PROVIDER : env.STORAGE_PROVIDER;
+  if (provider === "s3") {
+    validateStorageKey(storageKey);
+    const { client, bucket } = getS3Client();
+    try {
+      await client.send(new PutObjectCommand({
+        Bucket: bucket,
+        Key: storageKey,
+        Body: input.bytes,
+        ContentType: normalizedMime,
+        ContentLength: input.bytes.byteLength,
+        Metadata: { purpose: input.purpose, checksumsha256: checksumSha256 },
+      }));
+    } catch {
+      throw new AppError(503, "STORAGE_UNAVAILABLE", "Could not store file in object storage");
+    }
+    return {
+      storageProvider: "s3",
+      storageKey,
+      originalName: safeName,
+      mimeType: normalizedMime,
+      sizeBytes: input.bytes.byteLength,
+      checksumSha256,
+    };
+  }
+
+  const targetPath = resolveSafeLocalPath(storageKey);
   await mkdir(path.dirname(targetPath), { recursive: true });
   await writeFile(targetPath, input.bytes, { flag: "wx" });
-
-  const checksumSha256 = createHash("sha256").update(input.bytes).digest("hex");
 
   return {
     storageProvider: "local",
@@ -170,12 +263,21 @@ export async function savePrivateFile(input: {
 }
 
 export async function readPrivateFile(storageProvider: "local" | "s3", storageKey: string): Promise<Buffer> {
+  validateStorageKey(storageKey);
   if (storageProvider === "s3") {
-    throw new AppError(
-      503,
-      "STORAGE_NOT_IMPLEMENTED",
-      "Durable S3/R2 storage provider is not implemented in this build",
-    );
+    const { client, bucket } = getS3Client();
+    try {
+      const out = await client.send(new GetObjectCommand({ Bucket: bucket, Key: storageKey })) as { Body?: unknown };
+      return await bodyToBuffer(out.Body);
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      const name = (error as { name?: string })?.name ?? "";
+      const status = (error as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode;
+      if (name === "NoSuchKey" || name === "NotFound" || status === 404) {
+        throw new AppError(404, "FILE_NOT_FOUND", "Stored file could not be located");
+      }
+      throw new AppError(503, "STORAGE_UNAVAILABLE", "Could not read file from object storage");
+    }
   }
   const targetPath = resolveSafeLocalPath(storageKey);
   try {
