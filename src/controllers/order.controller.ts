@@ -307,7 +307,38 @@ export async function createCheckoutSession(req: Request, res: Response): Promis
   });
 }
 
-/** GET /api/buyer/orders — list buyer's orders */
+type OrderItemSummary = { productId: string; productTitle: string; priceCents: number };
+
+async function toBuyerOrderResponse(order: StoredOrderDoc) {
+  const db = getDb();
+  const productId = idString(order.productId);
+  const product = await db.collection<ProductDoc>("products").findOne(
+    { _id: idFilter(productId) } as never,
+    { projection: { title: 1, priceCents: 1 } },
+  );
+  const items: OrderItemSummary[] = product
+    ? [{ productId, productTitle: (product as any).title ?? "Product", priceCents: order.amountCents }]
+    : [];
+  return {
+    id: idString(order._id),
+    buyerId: idString(order.buyerId),
+    sellerId: idString(order.sellerId),
+    productId,
+    amountCents: order.amountCents,
+    totalCents: order.amountCents,
+    commissionCents: order.commissionCents,
+    sellerShareCents: order.sellerShareCents,
+    status: order.status,
+    stripeCheckoutSessionId: order.stripeCheckoutSessionId,
+    stripePaymentIntentId: order.stripePaymentIntentId,
+    createdAt: order.createdAt,
+    updatedAt: order.updatedAt,
+    items,
+    product: product ? { id: productId, title: (product as any).title ?? "Product" } : null,
+  };
+}
+
+/** GET /api/buyer/orders - list buyer's orders */
 export async function listBuyerOrders(req: Request, res: Response): Promise<void> {
   if (!req.user) {
     throw new AppError(401, "UNAUTHORIZED", "Authentication required");
@@ -319,10 +350,10 @@ export async function listBuyerOrders(req: Request, res: Response): Promise<void
     .sort({ createdAt: -1 })
     .toArray();
 
-  res.status(200).json({ orders });
+  res.status(200).json({ orders: await Promise.all(orders.map(toBuyerOrderResponse)) });
 }
 
-/** GET /api/buyer/orders/:id — get a specific order */
+/** GET /api/buyer/orders/:id - get a specific order */
 export async function getBuyerOrder(req: Request, res: Response): Promise<void> {
   if (!req.user) {
     throw new AppError(401, "UNAUTHORIZED", "Authentication required");
@@ -344,7 +375,7 @@ export async function getBuyerOrder(req: Request, res: Response): Promise<void> 
     throw new AppError(403, "ACCESS_DENIED", "You do not have access to this order");
   }
 
-  res.status(200).json({ order });
+  res.status(200).json({ order: await toBuyerOrderResponse(order) });
 }
 
 /** GET /api/seller/orders — list orders containing seller's products */
