@@ -1,6 +1,6 @@
 import { Router } from "express";
 
-import { createCheckoutSession, listBuyerOrders, getBuyerOrder, listSellerOrders, getSellerOrder, updateOrderStatus, createOrder } from "../controllers/order.controller.js";
+import { createCheckoutSession, listBuyerOrders, getBuyerOrder, downloadBuyerOrder, listSellerOrders, getSellerOrder, updateOrderStatus, createOrder } from "../controllers/order.controller.js";
 import { verifyToken } from "../middleware/verify-token.js";
 import { verifyBuyerOnly, verifyNotBlocked } from "../middleware/verify-role.js";
 import { asyncHandler } from "../utils/async-handler.js";
@@ -28,6 +28,13 @@ orderRouter.get(
   "/orders/:id",
   verifyBuyerOnly,
   asyncHandler(getBuyerOrder),
+);
+
+/** GET /api/buyer/orders/:id/download - download purchased digital product (buyer only) */
+orderRouter.get(
+  "/orders/:id/download",
+  verifyBuyerOnly,
+  asyncHandler(downloadBuyerOrder),
 );
 
 /** GET /api/seller/orders — list orders containing seller's products (seller or admin) */

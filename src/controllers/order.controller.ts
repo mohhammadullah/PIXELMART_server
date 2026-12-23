@@ -5,7 +5,8 @@ import Stripe from "stripe";
 import { getDb, idString, idFilter } from "../config/db.js";
 import { AppError } from "../errors/app-error.js";
 import type { OrderDoc, OrderStatus } from "../schemas/order.js";
-import type { ProductDoc } from "../types/product.js";
+import type { FileDoc, ProductDoc } from "../types/product.js";
+import { readPrivateFile } from "../services/storage.service.js";
 
 /** Order document as persisted in MongoDB (ObjectId references). */
 interface StoredOrderDoc {
@@ -316,8 +317,11 @@ async function toBuyerOrderResponse(order: StoredOrderDoc) {
     { _id: idFilter(productId) } as never,
     { projection: { title: 1, priceCents: 1 } },
   );
+  const productTitle = typeof (product as { title?: unknown } | null)?.title === "string"
+    ? ((product as { title: string }).title)
+    : "Product";
   const items: OrderItemSummary[] = product
-    ? [{ productId, productTitle: (product as any).title ?? "Product", priceCents: order.amountCents }]
+    ? [{ productId, productTitle, priceCents: order.amountCents }]
     : [];
   return {
     id: idString(order._id),
@@ -334,7 +338,7 @@ async function toBuyerOrderResponse(order: StoredOrderDoc) {
     createdAt: order.createdAt,
     updatedAt: order.updatedAt,
     items,
-    product: product ? { id: productId, title: (product as any).title ?? "Product" } : null,
+    product: product ? { id: productId, title: productTitle } : null,
   };
 }
 
@@ -563,6 +567,67 @@ async function markOrderStatus(
 }
 
 /** POST /api/buyer/webhook/stripe — Stripe webhook endpoint */
+
+function safeDownloadName(name: string): string {
+  const cleaned = name.replace(/[^A-Za-z0-9._ -]/g, "_").replace(/s+/g, " ").trim();
+  return (cleaned || "download").slice(0, 120);
+}
+
+/** GET /api/buyer/orders/:id/download - download purchased digital product (buyer only). */
+export async function downloadBuyerOrder(req: Request, res: Response): Promise<void> {
+  if (!req.user) {
+    throw new AppError(401, "UNAUTHORIZED", "Authentication required");
+  }
+
+  const { id } = req.params as { id: string };
+  const orderObjectId = toObjectId(id);
+  if (!orderObjectId) {
+    throw new AppError(404, "ORDER_NOT_FOUND", "Order not found");
+  }
+
+  const order = await getOrdersCollection().findOne({ _id: orderObjectId });
+  if (!order) {
+    throw new AppError(404, "ORDER_NOT_FOUND", "Order not found");
+  }
+
+  if (idString(order.buyerId) !== idString(req.user.id)) {
+    throw new AppError(403, "ACCESS_DENIED", "You do not have access to this order");
+  }
+
+  if (order.status !== "paid" && order.status !== "delivered") {
+    throw new AppError(403, "ORDER_NOT_PAID", "Download is available only for paid orders");
+  }
+
+  const product = await getDb().collection<ProductDoc>("products").findOne({ _id: idFilter(idString(order.productId)) } as never);
+  if (!product) {
+    throw new AppError(404, "PRODUCT_NOT_FOUND", "Product not found");
+  }
+
+  // Enforce the order-product linkage (single-product order model).
+  if (idString(product._id) !== idString(order.productId)) {
+    throw new AppError(403, "ACCESS_DENIED", "Order does not include this product");
+  }
+
+  if (!product.fileId) {
+    throw new AppError(404, "FILE_NOT_FOUND", "This product has no downloadable file");
+  }
+
+  const fileDoc = await getDb().collection<FileDoc>("files").findOne({
+    _id: idFilter(idString(product.fileId)),
+    purpose: "asset",
+  } as never);
+  if (!fileDoc) {
+    throw new AppError(404, "FILE_NOT_FOUND", "Download file not found");
+  }
+
+  const buffer = await readPrivateFile(fileDoc.storageProvider, fileDoc.storageKey);
+  const filename = safeDownloadName(fileDoc.originalName || product.title || "download");
+  res.setHeader("Content-Type", fileDoc.mimeType || "application/octet-stream");
+  res.setHeader("Content-Disposition", `attachment; filename="${filename.replace(/"/g, "")}"`);
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Cache-Control", "private, no-store");
+  res.status(200).send(buffer);
+}
 export async function stripeWebhook(req: Request, res: Response): Promise<void> {
   const stripe = getStripe();
   const signature = req.headers["stripe-signature"];

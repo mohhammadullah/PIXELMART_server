@@ -133,9 +133,11 @@ before(async () => {
 });
 
 after(async () => {
-  await new Promise<void>((resolve) => server.close(() => resolve()));
+  (server as unknown as { closeIdleConnections?: () => void }).closeIdleConnections?.();
+  (server as unknown as { closeAllConnections?: () => void }).closeAllConnections?.();
+  await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
   await globalThis.__closeDb();
-  await mongo.stop();
+  await mongo.stop({ doCleanup: true, force: true } as unknown as boolean);
   await rm(tempUploadDir, { recursive: true, force: true });
 });
 
