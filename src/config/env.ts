@@ -43,7 +43,7 @@ const envSchema = z
     // File storage. "local" writes to disk and is for development/tests only —
     // cloud hosts (e.g. Render) have ephemeral local filesystems. Production
     // must use a durable object-storage provider.
-    STORAGE_PROVIDER: z.enum(["local", "s3"]).default("local"),
+    STORAGE_PROVIDER: z.enum(["local", "s3", "vercel-blob"]).default("local"),
     // Free cloud plans have no durable disk. Opting in explicitly acknowledges
     // that local uploads are ephemeral and disappear on redeploy/restart.
     ALLOW_EPHEMERAL_STORAGE_IN_PRODUCTION: z
@@ -62,6 +62,12 @@ const envSchema = z
       .transform((value) => value === "true"),
     AWS_ACCESS_KEY_ID: z.string().min(1).optional(),
     AWS_SECRET_ACCESS_KEY: z.string().min(1).optional(),
+    // Free, no-overage private object storage on Vercel Blob Hobby. A read-write
+    // token is required when STORAGE_PROVIDER=vercel-blob (code outside Vercel,
+    // e.g. Render, cannot use OIDC). Kept server-side only.
+    BLOB_READ_WRITE_TOKEN: z.string().min(1).optional(),
+    // Server-side safety cap below Vercel Blob Hobby's 1 GB monthly storage limit.
+    STORAGE_BLOB_QUOTA_BYTES: z.coerce.number().int().positive().max(1024 * 1024 * 1024).default(800 * 1024 * 1024),
 
     // Phase 10: server-only AI recommendation provider configuration.
     // AI is opt-in and degrades gracefully to deterministic ranking whenever it
@@ -102,15 +108,26 @@ const envSchema = z
         }
       }
     }
+    if (data.STORAGE_PROVIDER === "vercel-blob" && !data.BLOB_READ_WRITE_TOKEN) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["BLOB_READ_WRITE_TOKEN"],
+        message: "BLOB_READ_WRITE_TOKEN is required when STORAGE_PROVIDER=vercel-blob",
+      });
+    }
     if (data.NODE_ENV !== "production") return;
     // Fail fast instead of silently writing uploads to ephemeral disk in
     // production: local storage is development/test only.
-    if (data.STORAGE_PROVIDER !== "s3" && !data.ALLOW_EPHEMERAL_STORAGE_IN_PRODUCTION) {
+    if (
+      data.STORAGE_PROVIDER !== "s3" &&
+      data.STORAGE_PROVIDER !== "vercel-blob" &&
+      !data.ALLOW_EPHEMERAL_STORAGE_IN_PRODUCTION
+    ) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ["STORAGE_PROVIDER"],
         message:
-          "STORAGE_PROVIDER must be 's3' (durable private object storage) in production, or set ALLOW_EPHEMERAL_STORAGE_IN_PRODUCTION=true to acknowledge ephemeral local disk",
+          "STORAGE_PROVIDER must be 's3' or 'vercel-blob' (durable private object storage) in production, or set ALLOW_EPHEMERAL_STORAGE_IN_PRODUCTION=true to acknowledge ephemeral local disk",
       });
     }
     if (!process.env.BETTER_AUTH_SECRET) {

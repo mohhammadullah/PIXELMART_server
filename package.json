@@ -4,7 +4,7 @@
   "description": "PixelMart marketplace API — Phase 1 foundation",
   "type": "module",
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.0.0"
   },
   "scripts": {
     "dev": "tsx watch src/server.ts",
@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1196.0",
+    "@vercel/blob": "3.0.1",
     "better-auth": "^1.7.30",
     "cors": "^2.8.5",
     "dotenv": "^16.6.1",

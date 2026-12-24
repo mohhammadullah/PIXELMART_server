@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { del as blobDel, get as blobGet, list as blobList, put as blobPut } from "@vercel/blob";
 
 import { env } from "../config/env.js";
 import { AppError } from "../errors/app-error.js";
@@ -131,6 +132,95 @@ export function _setS3ClientForTests(client: S3Sender | null): void {
   s3Client = client;
 }
 
+// ---------------------------------------------------------------------------
+// Vercel Blob Hobby private storage (no payment method, no overage charges;
+// exceeding the free Hobby allowance blocks Blob access for 30 days instead of
+// billing). A server-side quota keeps uploads safely below that hard cap.
+// ---------------------------------------------------------------------------
+
+type VercelBlobSender = {
+  put: (
+    pathname: string,
+    body: Buffer,
+    options: {
+      access: "private";
+      addRandomSuffix: false;
+      allowOverwrite: false;
+      contentType: string;
+      token: string;
+    },
+  ) => Promise<unknown>;
+  get: (
+    pathname: string,
+    options: { access: "private"; token: string },
+  ) => Promise<{ stream?: ReadableStream<Uint8Array> | null } | null>;
+  del: (pathname: string, options: { token: string }) => Promise<void>;
+  list: (options: { token: string }) => Promise<{
+    blobs: Array<{ pathname: string; size: number }>;
+    hasMore?: boolean;
+    cursor?: string;
+  }>;
+};
+
+let vercelBlobClient: VercelBlobSender | null = null;
+
+export function _resetVercelBlobClientForTests(): void {
+  vercelBlobClient = null;
+}
+export function _setVercelBlobClientForTests(client: VercelBlobSender | null): void {
+  vercelBlobClient = client;
+}
+
+function getVercelBlobClient(): { client: VercelBlobSender; token: string } {
+  const token = process.env.BLOB_READ_WRITE_TOKEN ?? env.BLOB_READ_WRITE_TOKEN;
+  if (!token) {
+    throw new AppError(503, "STORAGE_NOT_CONFIGURED", "Durable object storage is not configured");
+  }
+  return {
+    token,
+    client: vercelBlobClient ?? {
+      put: (pathname, body, options) => blobPut(pathname, body, options),
+      get: (pathname, options) => blobGet(pathname, options),
+      del: (pathname, options) => blobDel(pathname, options),
+      list: (options) => blobList(options),
+    },
+  };
+}
+
+function getVercelBlobQuotaBytes(): number {
+  const raw = process.env.STORAGE_BLOB_QUOTA_BYTES;
+  const parsed = raw ? Number(raw) : env.STORAGE_BLOB_QUOTA_BYTES;
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : 512 * 1024 * 1024;
+}
+
+async function getVercelBlobUsedBytes(client: VercelBlobSender, token: string): Promise<number> {
+  let used = 0;
+  let cursor: string | undefined;
+  let hasMore = true;
+  while (hasMore) {
+    const page = await client.list({ token, ...(cursor ? { cursor } : {}) });
+    for (const blob of page.blobs) used += blob.size;
+    hasMore = Boolean(page.hasMore && page.cursor);
+    cursor = page.cursor;
+  }
+  return used;
+}
+
+async function webStreamToBuffer(stream: ReadableStream<Uint8Array>): Promise<Buffer> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value?.length) chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks.map((c) => Buffer.from(c)));
+}
+
 async function bodyToBuffer(body: unknown): Promise<Buffer> {
   if (!body) throw new AppError(404, "FILE_NOT_FOUND", "Stored file could not be located");
   const b = body as { transformToByteArray?: () => Promise<Uint8Array>; on?: (ev: string, cb: (...args: unknown[]) => void) => void };
@@ -205,7 +295,7 @@ export async function savePrivateFile(input: {
   mimeType: string;
   bytes: Buffer;
 }): Promise<{
-  storageProvider: "local" | "s3";
+  storageProvider: "local" | "s3" | "vercel-blob";
   storageKey: string;
   originalName: string;
   mimeType: string;
@@ -222,7 +312,11 @@ export async function savePrivateFile(input: {
   const storageKey = `${input.purpose}/${randomUUID()}${ext}`;
   const checksumSha256 = createHash("sha256").update(input.bytes).digest("hex");
 
-  const provider = (process.env.STORAGE_PROVIDER === 's3' || process.env.STORAGE_PROVIDER === 'local') ? process.env.STORAGE_PROVIDER : env.STORAGE_PROVIDER;
+  const rawProvider = process.env.STORAGE_PROVIDER;
+  const provider: "local" | "s3" | "vercel-blob" =
+    rawProvider === "s3" || rawProvider === "local" || rawProvider === "vercel-blob"
+      ? rawProvider
+      : env.STORAGE_PROVIDER;
   if (provider === "s3") {
     validateStorageKey(storageKey);
     const { client, bucket } = getS3Client();
@@ -248,6 +342,40 @@ export async function savePrivateFile(input: {
     };
   }
 
+  if (provider === "vercel-blob") {
+    validateStorageKey(storageKey);
+    const { client, token } = getVercelBlobClient();
+    let used: number;
+    try {
+      used = await getVercelBlobUsedBytes(client, token);
+    } catch {
+      throw new AppError(503, "STORAGE_UNAVAILABLE", "Could not check object storage quota");
+    }
+    const quota = getVercelBlobQuotaBytes();
+    if (used + input.bytes.byteLength > quota) {
+      throw new AppError(413, "STORAGE_QUOTA_EXCEEDED", "Storage quota exceeded; remove unused files before uploading");
+    }
+    try {
+      await client.put(storageKey, input.bytes, {
+        access: "private",
+        addRandomSuffix: false,
+        allowOverwrite: false,
+        contentType: normalizedMime,
+        token,
+      });
+    } catch {
+      throw new AppError(503, "STORAGE_UNAVAILABLE", "Could not store file in object storage");
+    }
+    return {
+      storageProvider: "vercel-blob",
+      storageKey,
+      originalName: safeName,
+      mimeType: normalizedMime,
+      sizeBytes: input.bytes.byteLength,
+      checksumSha256,
+    };
+  }
+
   const targetPath = resolveSafeLocalPath(storageKey);
   await mkdir(path.dirname(targetPath), { recursive: true });
   await writeFile(targetPath, input.bytes, { flag: "wx" });
@@ -262,8 +390,24 @@ export async function savePrivateFile(input: {
   };
 }
 
-export async function readPrivateFile(storageProvider: "local" | "s3", storageKey: string): Promise<Buffer> {
+export async function readPrivateFile(
+  storageProvider: "local" | "s3" | "vercel-blob",
+  storageKey: string,
+): Promise<Buffer> {
   validateStorageKey(storageKey);
+  if (storageProvider === "vercel-blob") {
+    const { client, token } = getVercelBlobClient();
+    let result: { stream?: ReadableStream<Uint8Array> | null } | null;
+    try {
+      result = await client.get(storageKey, { access: "private", token });
+    } catch {
+      throw new AppError(503, "STORAGE_UNAVAILABLE", "Could not read file from object storage");
+    }
+    if (!result?.stream) {
+      throw new AppError(404, "FILE_NOT_FOUND", "Stored file could not be located");
+    }
+    return await webStreamToBuffer(result.stream);
+  }
   if (storageProvider === "s3") {
     const { client, bucket } = getS3Client();
     try {
@@ -282,6 +426,39 @@ export async function readPrivateFile(storageProvider: "local" | "s3", storageKe
   const targetPath = resolveSafeLocalPath(storageKey);
   try {
     return await readFile(targetPath);
+  } catch {
+    throw new AppError(404, "FILE_NOT_FOUND", "Stored file could not be located");
+  }
+}
+
+/** Remove a private stored object (used for safe cleanup of orphaned uploads). */
+export async function deletePrivateFile(
+  storageProvider: "local" | "s3" | "vercel-blob",
+  storageKey: string,
+): Promise<void> {
+  validateStorageKey(storageKey);
+  if (storageProvider === "vercel-blob") {
+    const { client, token } = getVercelBlobClient();
+    try {
+      await client.del(storageKey, { token });
+    } catch {
+      throw new AppError(503, "STORAGE_UNAVAILABLE", "Could not delete file from object storage");
+    }
+    return;
+  }
+  if (storageProvider === "s3") {
+    const { client, bucket } = getS3Client();
+    try {
+      await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: storageKey }));
+    } catch {
+      throw new AppError(503, "STORAGE_UNAVAILABLE", "Could not delete file from object storage");
+    }
+    return;
+  }
+  const targetPath = resolveSafeLocalPath(storageKey);
+  const { unlink } = await import("node:fs/promises");
+  try {
+    await unlink(targetPath);
   } catch {
     throw new AppError(404, "FILE_NOT_FOUND", "Stored file could not be located");
   }

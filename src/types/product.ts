@@ -17,7 +17,7 @@ export interface FileDoc {
   _id?: ObjectId | string;
   ownerId: ObjectId | string;
   purpose: FilePurpose;
-  storageProvider: "local" | "s3";
+  storageProvider: "local" | "s3" | "vercel-blob";
   storageKey: string;
   originalName: string;
   mimeType: string;

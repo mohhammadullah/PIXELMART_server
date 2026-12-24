@@ -19,7 +19,7 @@ PixelMart API is the backend for the PixelMart digital-product marketplace (acad
 | Auth | `better-auth` (session/auth), `jose` (JWT signing/verification) |
 | Validation/security | `zod`, `helmet`, `cors`, `express-rate-limit` |
 | Payments | `stripe` (TEST MODE integration) |
-| Storage SDK | `@aws-sdk/client-s3` (S3-compatible private object storage provider) |
+| Storage SDK | `@vercel/blob` (free Hobby private Blob store), `@aws-sdk/client-s3` (S3-compatible private object storage provider) |
 | Config/logging | `dotenv`, structured JSON logger (project code) |
 | Dev/test | `tsx`, `eslint`, `typescript-eslint`, `mongodb-memory-server` (tests), Node test runner |
 
@@ -100,6 +100,7 @@ src/
 - `src/services/storage.service.ts` supports:
   - `local` private disk storage (dev/test; ephemeral on many hosts)
   - `s3` private S3-compatible object storage (AWS SDK S3 client; supports custom endpoint/path-style config for R2-compatible providers)
+  - `vercel-blob` private Vercel Blob Hobby storage (`@vercel/blob`, no payment method, no overage charges; hard Hobby monthly caps with a 30-day block on exceed). Requires a **private** Blob store and `BLOB_READ_WRITE_TOKEN`. Enforces a server-side `STORAGE_BLOB_QUOTA_BYTES` cap (default 512 MB, below Hobby's 1 GB allowance), file-type/size allowlists, and safe cleanup via `deletePrivateFile`.
 - Upload validation includes allowlists/size limits and checksum handling.
 - Product previews and private assets are handled separately.
 - Buyer download endpoint (`GET /api/buyer/orders/:id/download`) enforces:
@@ -110,15 +111,23 @@ src/
   - product asset file record lookup
   - private storage read + attachment response headers
 
+### Free private storage setup (Vercel Blob Hobby)
+1. In the existing Hobby Vercel account, create a **Private** Blob store (no payment method required; no overage charges).
+2. Generate a read-write token (`BLOB_READ_WRITE_TOKEN`) and set it **only** on the server (Render), together with `STORAGE_PROVIDER=vercel-blob`. Never expose it to the client.
+3. Optionally set `STORAGE_BLOB_QUOTA_BYTES` lower if other projects on the same Hobby account also use Blob (the 1 GB/10k simple ops/2k advanced ops/10 GB transfer allowance is **account-wide**).
+4. Uploads use private keys (`asset/<uuid>.<ext>`, `preview/<uuid>.<ext>`), never public URLs; delivery remains through authenticated server endpoints.
+
+**Backup and recovery limitations:** Blob Hobby is a free quota-limited service with no SLA and a 30-day access block when quota is exceeded (no overage billing, but downloads fail during the block). Keep local masters of any original assets you own before uploading; there is no automated cross-provider backup or migration. Deleting a blob is permanent. No production files or environment variables are migrated or modified by this codebase.
+
 ### Important storage status (current)
-- **S3-compatible storage support is implemented in code** (local and `s3` providers), but **production R2/S3 is NOT configured**.
-- Production Render storage env vars for S3/R2 are currently not configured (no secrets are documented here).
+- **Free Vercel Blob Hobby (`vercel-blob`) and S3-compatible (`s3`) providers are implemented in code**, but **no durable provider is configured in production yet**.
+- Production Render storage env vars are not configured (no secrets are documented here).
 - The original paid Card Kit download is currently blocked by a **missing stored asset/object** in production storage (not a UI route issue). Do not claim successful production downloads until the original asset is recovered and re-linked through the normal flow.
 
 ## Installation / Local Development
 
 ### Prerequisites
-- Node.js `>=20`
+- Node.js `>=22` (required by `@vercel/blob` v3)
 - npm
 - MongoDB instance (local or Atlas)
 
@@ -165,7 +174,7 @@ Default local server: `http://localhost:4000` (per `PORT` default).
 | `JWT_TTL_SECONDS` | Yes | JWT lifetime seconds |
 | `GOOGLE_CLIENT_ID` | Optional | Google login client ID (optional; both Google vars required to enable) |
 | `GOOGLE_CLIENT_SECRET` | Optional | Google login secret (optional; both Google vars required to enable) |
-| `STORAGE_PROVIDER` | Yes | `local` or `s3` (private storage provider) |
+| `STORAGE_PROVIDER` | Yes | `local`, `s3`, or `vercel-blob` (private storage provider) |
 | `ALLOW_EPHEMERAL_STORAGE_IN_PRODUCTION` | Optional | Explicit acknowledgement for ephemeral local storage in production (not durable) |
 | `STORAGE_LOCAL_DIR` | Yes | Local private storage directory |
 | `STORAGE_SIGN_TTL_SECONDS` | Yes | Signed/preview URL TTL seconds |
@@ -175,6 +184,8 @@ Default local server: `http://localhost:4000` (per `PORT` default).
 | `STORAGE_S3_FORCE_PATH_STYLE` | Optional/code-supported | Force path-style S3 requests (code supports this env var) |
 | `AWS_ACCESS_KEY_ID` | Required for `s3` | S3/R2 access key ID |
 | `AWS_SECRET_ACCESS_KEY` | Required for `s3` | S3/R2 secret access key |
+| `BLOB_READ_WRITE_TOKEN` | Required for `vercel-blob` | Private Vercel Blob store read-write token (server-only) |
+| `STORAGE_BLOB_QUOTA_BYTES` | Optional for `vercel-blob` | Server-side upload cap in bytes (default 536870912 = 512 MB) |
 | `STRIPE_SECRET_KEY` | Optional but required for payments | Stripe **test** secret key (`sk_test_...`) |
 | `STRIPE_WEBHOOK_SECRET` | Optional but required for webhook verification | Stripe webhook signing secret (`whsec_...`) |
 | `CLIENT_URL` | Yes | Client URL used for checkout redirects |
@@ -199,12 +210,12 @@ Default local server: `http://localhost:4000` (per `PORT` default).
 4. Set `BETTER_AUTH_URL`, `CLIENT_URL`, and `CLIENT_ORIGINS` to deployed URLs.
 5. Use Stripe **TEST MODE** keys/webhook secret for test checkout.
 6. Verify `GET /health` returns 200 and DB health is reported by the service.
-7. For durable uploads/downloads in production, configure private S3-compatible storage (`STORAGE_PROVIDER=s3` + required S3 vars/credentials) and redeploy.
+7. For free durable uploads/downloads in production, configure a private Vercel Blob Hobby store (`STORAGE_PROVIDER=vercel-blob` + `BLOB_READ_WRITE_TOKEN`) and redeploy; alternatively configure private S3-compatible storage (`STORAGE_PROVIDER=s3` + required S3 vars/credentials).
 
 ## Known Limitations / Current Production Status
 
 - **Stripe is TEST MODE only.** No live payment processing is claimed.
-- **S3-compatible storage provider is implemented in code, but production R2/S3 is not configured.** Production durable storage env configuration is incomplete.
+- **Durable private providers (`vercel-blob` free Hobby and `s3`) are implemented in code, but production durable storage is not configured yet.**
 - **Original paid Card Kit download is currently blocked** by a missing stored asset/object for the legacy paid order. The download endpoint exists and enforces authorization, but real file delivery cannot succeed until the original asset is recovered and relinked through normal seller/admin flow.
 - Google login is conditional on server env configuration (both Google vars required).
 - AI features are config-dependent and disabled by default.
