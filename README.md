@@ -215,8 +215,18 @@ Default local server: `http://localhost:4000` (per `PORT` default).
 ## Known Limitations / Current Production Status
 
 - **Stripe is TEST MODE only.** No live payment processing is claimed.
-- **Durable private providers (`vercel-blob` free Hobby and `s3`) are implemented in code, but production durable storage is not configured yet.**
-- **Original paid Card Kit download is currently blocked** by a missing stored asset/object for the legacy paid order. The download endpoint exists and enforces authorization, but real file delivery cannot succeed until the original asset is recovered and relinked through normal seller/admin flow.
+- One real Stripe TEST MODE purchase was verified on 2026-12-25 (Code Card Pack, $5.00): checkout session created, webhook marked order paid, 10% platform / 90% seller split recorded, authorized buyer download available, and a genuine verified-purchase review submitted.
+- Pending order `6b2e42367fca6d2f62483f25` ($9.00, Express 5 + TypeScript Modular Server Starter) remains pending with no Stripe session/payment intent (left as-is; no cancel/pay/delete action taken).
+- **Durable private provider (`vercel-blob`, free Hobby) is implemented and used for private storage; S3 is also supported.** Production storage config/secrets are managed in deployment env (not in repo).
+- **Three legacy approved products have missing stored assets/previews** (Card Kit, Public Sans, Inter). Original assets were not fabricated/replaced.
 - Google login is conditional on server env configuration (both Google vars required).
 - AI features are config-dependent and disabled by default.
-- The root `README` and `.env.example` were historically phase-oriented; this README reflects the current implemented codebase, but deployment env configuration may still differ by environment.
+
+## Final Submission (2026-12-25)
+
+- Final server branch/SHA: `feat/phase-14-full-execution-authorization` @ `ded4be53057cf8db9b8c425ffcff74c661b1d60c`
+- Final client branch/SHA: `feat/phase-14-full-execution-authorization` @ `5afe52b561bc7a2f2ef2f90f2edfe57bfdfb06f9`
+- Production API: https://pixelmart-server-b1vu.onrender.com (`/health` OK)
+- Production client: https://pixelmart-client-eight.vercel.app
+- Quality gates: build PASS, lint PASS (0 errors), tests 137/137 PASS.
+- Admin password is not included in repo/docs; provide via secure submission channel.
