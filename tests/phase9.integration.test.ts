@@ -576,4 +576,46 @@ describe("Phase 9: Order Management & Reviews — Security Tests", () => {
       assert.strictEqual(ratingRes.json.averageRating, 3);
     });
   });
+
+  // 10. Slug-based review endpoints (the UI routes use product slugs)
+  describe("10. Slug-based product review endpoints", () => {
+    it("resolves product slugs for rating, listing, and verified-purchaser review creation", async () => {
+      const detail = await call<{ product?: { slug?: string } }>(`/api/products/${productId}`);
+      assert.strictEqual(detail.status, 200);
+      const slug = detail.json.product?.slug;
+      assert.ok(slug, "product should have a slug");
+
+      const ratingRes = await call(`/api/buyer/products/${slug}/rating`, { token: buyerToken });
+      assert.strictEqual(ratingRes.status, 200);
+
+      const listRes = await call(`/api/buyer/products/${slug}/reviews`, { token: buyerToken });
+      assert.strictEqual(listRes.status, 200);
+
+      // Non-purchaser is still denied with the purchase-specific error, not a 404.
+      const spy = await registerWithRole("slug-spy-buyer@test.com", "buyer", "Spy Buyer");
+      const denied = await call(`/api/buyer/products/${slug}/reviews`, {
+        method: "POST",
+        token: spy.token,
+        body: { rating: 4, title: "Non-purchaser", content: "Should be rejected" },
+      });
+      assert.strictEqual(denied.status, 403);
+
+      await createPaidOrder(buyerToken, productId);
+      const created = await call(`/api/buyer/products/${slug}/reviews`, {
+        method: "POST",
+        token: buyerToken,
+        body: { rating: 5, title: "Slug review", content: "Verified review through a slug URL" },
+      });
+      assert.strictEqual(created.status, 201, `Slug review failed: ${JSON.stringify(created.json)}`);
+
+      const after = await call<{ totalReviews?: number }>(`/api/buyer/products/${slug}/rating`, {
+        token: buyerToken,
+      });
+      assert.strictEqual(after.json.totalReviews, 1);
+
+      const publicRes = await call<{ reviews?: Array<{ productSlug?: string }> }>("/api/reviews");
+      assert.strictEqual(publicRes.status, 200);
+      assert.ok(publicRes.json.reviews?.some((r) => r.productSlug === slug));
+    });
+  });
 });

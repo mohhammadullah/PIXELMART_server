@@ -320,6 +320,100 @@ export async function getCategoryBySlug(req: Request, res: Response): Promise<vo
   });
 }
 
+const FILE_TYPE_MIME_MAP: Record<string, string[]> = {
+  zip: ["application/zip", "application/x-zip-compressed"],
+  pdf: ["application/pdf"],
+  text: ["text/plain"],
+  txt: ["text/plain"],
+  md: ["text/markdown", "text/plain"],
+  json: ["application/json"],
+  png: ["image/png"],
+  jpg: ["image/jpeg"],
+  jpeg: ["image/jpeg"],
+  webp: ["image/webp"],
+  svg: ["image/svg+xml"],
+  woff2: ["font/woff2"],
+  ttf: ["font/ttf"],
+  otf: ["font/otf"],
+};
+
+async function resolveFileTypeIds(fileType: string): Promise<Array<ObjectId | string>> {
+  const normalized = fileType.trim().toLowerCase().replace(/^\./, "");
+  const mimes = normalized.includes("/")
+    ? [normalized]
+    : (FILE_TYPE_MIME_MAP[normalized] ?? []);
+  if (mimes.length === 0) return [];
+  const docs = await getDb()
+    .collection<FileDoc>("files")
+    .find({ purpose: "asset", mimeType: { $in: mimes } }, { projection: { _id: 1 } })
+    .toArray();
+  return docs.map((doc) => doc._id!);
+}
+
+type EffectiveStats = { ratingAvg: number; ratingCount: number; salesCount: number };
+
+/**
+ * Derive rating and sales metrics from genuine approved reviews and paid orders.
+ * Denormalized product fields are used as a floor so seeded/legacy values are
+ * never reduced, while real transactions always take precedence.
+ */
+async function resolveEffectiveStats(productIds: string[]): Promise<Map<string, EffectiveStats>> {
+  const unique = [...new Set(productIds)];
+  const stats = new Map<string, EffectiveStats>();
+  if (unique.length === 0) return stats;
+
+  const objectIds = unique.filter((id) => ObjectId.isValid(id)).map((id) => new ObjectId(id));
+  const matchIn = [...new Set([...objectIds, ...unique])];
+  const db = getDb();
+
+  const [reviewGroups, orderGroups] = await Promise.all([
+    db
+      .collection("reviews")
+      .aggregate<{ _id: string; avg: number; count: number }>([
+        { $match: { productId: { $in: matchIn }, status: "approved" } },
+        { $group: { _id: { $toString: "$productId" }, avg: { $avg: "$rating" }, count: { $sum: 1 } } },
+      ])
+      .toArray(),
+    db
+      .collection("orders")
+      .aggregate<{ _id: string; count: number }>([
+        { $match: { productId: { $in: matchIn }, status: { $in: ["paid", "delivered"] } } },
+        { $group: { _id: { $toString: "$productId" }, count: { $sum: 1 } } },
+      ])
+      .toArray(),
+  ]);
+
+  const reviewsById = new Map(reviewGroups.map((g) => [g._id, g]));
+  const salesById = new Map(orderGroups.map((g) => [g._id, g.count]));
+  for (const id of unique) {
+    const r = reviewsById.get(id);
+    stats.set(id, {
+      ratingAvg: r ? Math.round(r.avg * 10) / 10 : 0,
+      ratingCount: r?.count ?? 0,
+      salesCount: salesById.get(id) ?? 0,
+    });
+  }
+  return stats;
+}
+
+function withEffectiveStats(doc: ProductDoc, real: EffectiveStats | undefined): EffectiveStats {
+  const denormRatingCount = Number(doc.ratingCount ?? 0);
+  const denormRatingAvg = Number(doc.ratingAvg ?? 0);
+  const denormSalesCount = Number(doc.salesCount ?? 0);
+  const ratingCount = Math.max(denormRatingCount, real?.ratingCount ?? 0);
+  const ratingAvg =
+    real && real.ratingCount > 0
+      ? real.ratingAvg
+      : ratingCount > 0
+        ? denormRatingAvg
+        : 0;
+  return {
+    ratingAvg,
+    ratingCount,
+    salesCount: Math.max(denormSalesCount, real?.salesCount ?? 0),
+  };
+}
+
 /** GET /api/products — public list of approved products only. */
 export async function listPublicProducts(req: Request, res: Response): Promise<void> {
   const db = getDb();
@@ -329,13 +423,15 @@ export async function listPublicProducts(req: Request, res: Response): Promise<v
         search?: string;
         minPrice?: number;
         maxPrice?: number;
-        sort?: "newest" | "price-asc" | "price-desc";
+        minRating?: number;
+        fileType?: string;
+        sort?: "newest" | "price-asc" | "price-desc" | "best-selling";
         page: number;
         limit: number;
       }
     | undefined;
 
-  const { category, search, minPrice, maxPrice, sort, page, limit } = vq ?? {};
+  const { category, search, minPrice, maxPrice, minRating, fileType, sort, page, limit } = vq ?? {};
 
   const p = Math.max(1, Number(page ?? 1));
   const l = Math.min(48, Math.max(1, Number(limit ?? 12)));
@@ -357,7 +453,7 @@ export async function listPublicProducts(req: Request, res: Response): Promise<v
         .findOne({ name: { $regex: `^${escaped}$`, $options: "i" } });
     }
     if (!catDoc) {
-      res.status(200).json({ products: [], total: 0, page: p, limit: l, category: null });
+      res.status(200).json({ products: [], total: 0, page: p, limit: l, totalPages: 0, category: null });
       return;
     }
     filter.categoryId = catDoc._id;
@@ -380,29 +476,54 @@ export async function listPublicProducts(req: Request, res: Response): Promise<v
     filter.priceCents = priceFilter;
   }
 
+  if (fileType) {
+    filter.fileId = { $in: await resolveFileTypeIds(fileType) };
+  }
+
   const sortOrder: Record<string, 1 | -1> = {};
   if (sort === "price-asc") sortOrder.priceCents = 1;
   else if (sort === "price-desc") sortOrder.priceCents = -1;
   else sortOrder.publishedAt = -1;
   sortOrder.createdAt = -1;
 
-  const [docs, total] = await Promise.all([
-    db
-      .collection<ProductDoc>("products")
-      .find(filter)
-      .sort(sortOrder)
-      .skip(skip)
-      .limit(l)
-      .toArray(),
-    db.collection<ProductDoc>("products").countDocuments(filter),
-  ]);
+  const docs = await db.collection<ProductDoc>("products").find(filter).sort(sortOrder).toArray();
 
-  const products = await hydrateProducts(docs, false);
+  const realStats = await resolveEffectiveStats(docs.map((doc) => idString(doc._id)));
+  const effectiveById = new Map<string, EffectiveStats>();
+  const withStats = docs.map((doc) => {
+    const effective = withEffectiveStats(doc, realStats.get(idString(doc._id)));
+    effectiveById.set(idString(doc._id), effective);
+    return { doc, effective };
+  });
+
+  const rated =
+    minRating !== undefined
+      ? withStats.filter((item) => item.effective.ratingAvg >= minRating)
+      : withStats;
+
+  if (sort === "best-selling") {
+    rated.sort(
+      (a, b) =>
+        b.effective.salesCount - a.effective.salesCount ||
+        b.effective.ratingAvg - a.effective.ratingAvg ||
+        b.effective.ratingCount - a.effective.ratingCount ||
+        new Date(b.doc.createdAt ?? 0).getTime() - new Date(a.doc.createdAt ?? 0).getTime(),
+    );
+  }
+
+  const total = rated.length;
+  const pagedDocs = rated.slice(skip, skip + l).map((item) => item.doc);
+  const products = (await hydrateProducts(pagedDocs, false)).map((product) => {
+    const effective = effectiveById.get(product.id);
+    return effective ? { ...product, ...effective } : product;
+  });
+
   res.status(200).json({
     products,
     total,
     page: p,
     limit: l,
+    totalPages: Math.ceil(total / l),
     ...(resolvedCategory ? { category: resolvedCategory } : {}),
   });
 }
@@ -422,7 +543,9 @@ export async function getPublicProduct(req: Request, res: Response): Promise<voi
   }
 
   const [product] = await hydrateProducts([doc], false);
-  res.status(200).json({ product });
+  const realStats = await resolveEffectiveStats([idString(doc._id)]);
+  const effective = withEffectiveStats(doc, realStats.get(idString(doc._id)));
+  res.status(200).json({ product: { ...product, ...effective } });
 }
 
 // ---------------------------------------------------------------------------

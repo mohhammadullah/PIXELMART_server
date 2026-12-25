@@ -2,6 +2,7 @@ import { Router } from "express";
 import { z } from "zod";
 
 import { getPublicProductPreview } from "../controllers/files.controller.js";
+import { listPublicReviews } from "../controllers/review.controller.js";
 import {
   getCategoryBySlug,
   getPublicProduct,
@@ -44,6 +45,8 @@ publicCatalogRouter.get(
   validate(z.object({ id: commonSchemas.id }), "params"),
   asyncHandler(getPublicProductPreview),
 );
+
+publicCatalogRouter.get("/reviews", asyncHandler(listPublicReviews));
 
 publicCatalogRouter.get(
   "/products/:idOrSlug",

@@ -1,7 +1,7 @@
 import type { Request, Response } from "express";
 import { ObjectId, type Collection } from "mongodb";
 
-import { getDb, idString, idFilter } from "../config/db.js";
+import { type UserDoc, getDb, idFilter, idString } from "../config/db.js";
 import { AppError } from "../errors/app-error.js";
 import { type ReviewDoc, ReviewStatus } from "../schemas/review.js";
 import type { ProductDoc } from "../types/product.js";
@@ -61,6 +61,17 @@ function isDuplicateKeyError(error: unknown): boolean {
   return candidate.code === 11000 || candidate.codeName === "DuplicateKey";
 }
 
+/** Resolve an ObjectId or a public product slug to the stored product ObjectId. */
+async function resolveProductObjId(productIdOrSlug: string): Promise<ObjectId | null> {
+  const lookup = ObjectId.isValid(productIdOrSlug)
+    ? { _id: new ObjectId(productIdOrSlug) }
+    : { slug: productIdOrSlug };
+  const doc = await getDb()
+    .collection<ProductDoc>("products")
+    .findOne(lookup, { projection: { _id: 1 } });
+  return doc?._id ? new ObjectId(idString(doc._id)) : null;
+}
+
 /** POST /api/buyer/products/:productId/reviews — create a review */
 export async function createReview(req: Request, res: Response): Promise<void> {
   if (!req.user) {
@@ -86,9 +97,12 @@ export async function createReview(req: Request, res: Response): Promise<void> {
     throw new AppError(400, "INVALID_REVIEW", "Content is required");
   }
 
-  // Validate product exists and is approved.
+  // Validate product exists and is approved (accept ObjectId or public slug).
   const db = getDb();
-  const productObjId = idFilter(productId);
+  const productObjId = await resolveProductObjId(productId);
+  if (!productObjId) {
+    throw new AppError(404, "PRODUCT_NOT_FOUND", "Product not found or not approved");
+  }
   const product = await db
     .collection<ProductDoc>("products")
     .findOne({ _id: productObjId, status: "approved" });
@@ -190,7 +204,11 @@ export async function listProductReviews(req: Request, res: Response): Promise<v
   const limit = Number.isInteger(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 100) : 10;
   const skip = (page - 1) * limit;
 
-  const productObjId = idFilter(productId);
+  const productObjId = await resolveProductObjId(productId);
+  if (!productObjId) {
+    res.status(200).json({ reviews: [], averageRating: 0, total: 0, page, lastPage: 0 });
+    return;
+  }
 
   const reviewsCol = getReviewsCollection();
   const total = await reviewsCol.countDocuments({ productId: productObjId, status: "approved" });
@@ -213,6 +231,53 @@ export async function listProductReviews(req: Request, res: Response): Promise<v
   });
 }
 
+/** GET /api/reviews — latest approved customer reviews for the public homepage. */
+export async function listPublicReviews(_req: Request, res: Response): Promise<void> {
+  const db = getDb();
+  const reviews = await getReviewsCollection()
+    .find({ status: "approved" })
+    .sort({ createdAt: -1 })
+    .limit(4)
+    .toArray();
+
+  const buyerIds = [...new Set(reviews.map((r) => r.buyerId))];
+  const productIds = [
+    ...new Set(reviews.map((r) => idString(r.productId)).filter((id) => ObjectId.isValid(id))),
+  ].map((id) => new ObjectId(id));
+
+  const [users, products] = await Promise.all([
+    db
+      .collection<UserDoc>("user")
+      .find({ _id: { $in: buyerIds.map((id) => idFilter(id)) } }, { projection: { name: 1 } })
+      .toArray(),
+    db
+      .collection<ProductDoc>("products")
+      .find({ _id: { $in: productIds } }, { projection: { title: 1, slug: 1, status: 1 } })
+      .toArray(),
+  ]);
+
+  const nameById = new Map(users.map((u) => [idString(u._id), u.name]));
+  const productById = new Map(products.map((p) => [idString(p._id), p]));
+
+  res.status(200).json({
+    reviews: reviews
+      .filter((r) => productById.get(idString(r.productId))?.status === "approved")
+      .map((r) => {
+        const product = productById.get(idString(r.productId));
+        return {
+          id: idString(r._id),
+          rating: r.rating,
+          title: r.title,
+          content: r.content,
+          createdAt: r.createdAt,
+          reviewerName: nameById.get(r.buyerId) ?? "PixelMart buyer",
+          productTitle: product?.title ?? "Digital product",
+          productSlug: product?.slug ?? null,
+        };
+      }),
+  });
+}
+
 /** GET /api/buyer/products/:productId/rating — get rating summary */
 export async function getProductRating(req: Request, res: Response): Promise<void> {
   if (!req.user) {
@@ -220,7 +285,11 @@ export async function getProductRating(req: Request, res: Response): Promise<voi
   }
 
   const productId = (req.params as ProductParams).productId;
-  const productObjId = idFilter(productId);
+  const productObjId = await resolveProductObjId(productId);
+  if (!productObjId) {
+    res.status(200).json({ averageRating: 0, totalReviews: 0, ratingDistribution: {} });
+    return;
+  }
 
   const reviewsCol = getReviewsCollection();
   const reviews = await reviewsCol.find({ productId: productObjId, status: "approved" }).toArray();

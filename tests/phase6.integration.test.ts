@@ -215,12 +215,118 @@ describe("Phase 6 Advanced Search, Filter & Pagination", () => {
     const ascPrices = sortAscRes.json.products.map((p: { priceCents: number }) => p.priceCents);
     assert.deepEqual(ascPrices, [500, 1000, 5000, 7500]);
 
-    // 5. Pagination
+    // 5. Pagination (backend returns totalPages)
     const pageRes = await call("/api/products?limit=2&page=2");
     assert.equal(pageRes.status, 200);
     assert.equal(pageRes.json.total, 4);
+    assert.equal(pageRes.json.totalPages, 2);
     assert.equal(pageRes.json.products.length, 2);
     assert.equal(pageRes.json.page, 2);
+
+    // 6. Rating filter
+    const ratingRes = await call("/api/products?minRating=4");
+    assert.equal(ratingRes.status, 200);
+    assert.equal(ratingRes.json.total, 0);
+
+    // 7. File-type filter (short MIME alias and full MIME)
+    const zipRes = await call("/api/products?fileType=zip");
+    assert.equal(zipRes.status, 200);
+    assert.equal(zipRes.json.total, 4);
+    const pdfRes = await call("/api/products?fileType=application/pdf");
+    assert.equal(pdfRes.status, 200);
+    assert.equal(pdfRes.json.total, 0);
+
+    // 8. Best-selling sort combined with search/filter
+    const bestRes = await call("/api/products?sort=best-selling&category=ui-kits");
+    assert.equal(bestRes.status, 200);
+    assert.equal(bestRes.json.total, 2);
+    assert.ok(Array.isArray(bestRes.json.products));
+
+    // 9. Combined search + rating + file-type + sort + pagination
+    const combinedRes = await call("/api/products?search=React&minRating=0&fileType=zip&sort=best-selling&page=1&limit=2");
+    assert.equal(combinedRes.status, 200);
+    assert.equal(combinedRes.json.total, 1);
+    assert.equal(combinedRes.json.totalPages, 1);
+    assert.equal(combinedRes.json.products[0].title, "Advanced React UI Kit");
+  });
+
+  it("filters by rating and file type and sorts by best-selling from real data", async () => {
+    const adminToken = await registerWithRole("p6-filters-admin@example.test", "admin");
+    const seller = await registerWithRole("p6-filters-seller@example.test", "seller");
+    const buyer = await registerWithRole("p6-filters-buyer@example.test", "buyer");
+    const cats = (await call("/api/categories")).json.categories as Array<{ id: string; slug: string }>;
+    const uiKits = cats.find((c) => c.slug === "ui-kits")!;
+
+    const zipAsset = await uploadFile(seller.token, "kit.zip", "application/zip", "PKdata");
+    const pdfAsset = await uploadFile(seller.token, "guide.pdf", "application/pdf", "%PDF-1.4");
+
+    const makeApproved = async (title: string, fileId: string, priceCents: number) => {
+      const created = await call("/api/seller/products", {
+        method: "POST",
+        token: seller.token,
+        body: {
+          title,
+          summary: `Genuine ${title} summary`,
+          description: `Detailed description for ${title} used in filter tests.`,
+          whatsIncluded: ["Included file"],
+          categoryId: uiKits.id,
+          priceCents,
+          fileId,
+          tags: ["filters-regression"],
+          submitForReview: true,
+        },
+      });
+      assert.equal(created.status, 201);
+      const mod = await call(`/api/admin/products/${created.json.product.id}/moderation`, {
+        method: "PATCH",
+        token: adminToken.token,
+        body: { decision: "approve", reason: "OK" },
+      });
+      assert.equal(mod.status, 200);
+      return created.json.product.id as string;
+    };
+
+    const zipProductId = await makeApproved("Filter Zip Kit", zipAsset.json.file!.id, 1000);
+    await makeApproved("Filter Pdf Guide", pdfAsset.json.file!.id, 2000);
+
+    // Give the zip product a genuine paid order and a 5-star review from the buyer.
+    const order = await call("/api/buyer/orders", {
+      method: "POST",
+      token: buyer.token,
+      body: { productId: zipProductId },
+    });
+    assert.equal(order.status, 201, JSON.stringify(order.json));
+    const orderId = (order.json.order as { _id?: string })._id;
+    assert.ok(orderId, "order creation should return an id");
+    await db.collection("orders").updateOne(
+      { _id: new ObjectId(orderId) },
+      { $set: { status: "paid" } },
+    );
+    const review = await call(`/api/buyer/products/${zipProductId}/reviews`, {
+      method: "POST",
+      token: buyer.token,
+      body: { rating: 5, title: "Useful kit", content: "Verified purchase review for filtering." },
+    });
+    assert.equal(review.status, 201, JSON.stringify(review.json));
+
+    const rated = await call("/api/products?search=Filter&minRating=4");
+    assert.equal(rated.status, 200);
+    assert.equal(rated.json.total, 1);
+    assert.equal(rated.json.products[0].title, "Filter Zip Kit");
+
+    const zipOnly = await call("/api/products?search=Filter&fileType=zip");
+    assert.equal(zipOnly.status, 200);
+    assert.equal(zipOnly.json.total, 1);
+    assert.equal(zipOnly.json.products[0].title, "Filter Zip Kit");
+
+    const pdfOnly = await call("/api/products?search=Filter&fileType=pdf");
+    assert.equal(pdfOnly.status, 200);
+    assert.equal(pdfOnly.json.total, 1);
+    assert.equal(pdfOnly.json.products[0].title, "Filter Pdf Guide");
+
+    const best = await call("/api/products?search=Filter&sort=best-selling");
+    assert.equal(best.status, 200);
+    assert.equal(best.json.products[0].title, "Filter Zip Kit");
   });
 });
 

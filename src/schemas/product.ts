@@ -78,7 +78,9 @@ export const publicProductListQuerySchema = z.object({
   search: z.string().trim().min(1).max(100).optional(),
   minPrice: z.coerce.number().int().nonnegative().optional(),
   maxPrice: z.coerce.number().int().nonnegative().optional(),
-  sort: z.enum(["newest", "price-asc", "price-desc"]).default("newest"),
+  minRating: z.coerce.number().min(0).max(5).optional(),
+  fileType: z.string().trim().min(1).max(60).optional(),
+  sort: z.enum(["newest", "price-asc", "price-desc", "best-selling"]).default("newest"),
   page: z.coerce.number().int().positive().default(1),
   limit: z.coerce.number().int().positive().max(48).default(12),
 });
